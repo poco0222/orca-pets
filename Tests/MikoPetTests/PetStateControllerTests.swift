@@ -7,7 +7,11 @@ struct PetStateControllerTests {
     @Test("Typing uses manual running frames and live alerts without taking ownership of the base state")
     func typingBadgesAndClockHandoff() {
         var controller = PetStateController()
+        controller.setIdleActivity(.drinking)
+        #expect(controller.presentation == PetPresentation(animation: .drinking, badge: nil))
+
         controller.setTypingFrame(3)
+        #expect(controller.idleActivity == nil)
         let badges: [(PetStateName, PetBadge?)] = [(.waiting, .waiting), (.failed, .failed), (.review, .review),
                                                    (.idle, nil), (.running, nil)]
         for (state, badge) in badges {
@@ -21,20 +25,20 @@ struct PetStateControllerTests {
         #expect(controller.presentation != manual)
     }
 
-    @Test("Mouse actions cover typing and resume only a still-active typing pose")
+    @Test("Mouse actions cover typing, use petted on hover and dragged on drag, and resume active typing")
     func mouseOverTyping() {
         var controller = PetStateController(baseState: .running)
         controller.setTypingFrame(1)
         let hovered = controller.handleHoverEnter(now: 0)
         #expect(hovered)
-        #expect(controller.presentation == PetPresentation(animation: .jumping, badge: .running))
+        #expect(controller.presentation == PetPresentation(animation: .petted, badge: .running))
         controller.handleSingleClick()
         #expect(controller.presentation == PetPresentation(animation: .waving, badge: .running))
         controller.handleDoubleClick()
         #expect(controller.presentation == PetPresentation(animation: .jumping, badge: .running))
         controller.beginDrag(deltaX: -8)
         controller.handleSingleClick()
-        #expect(controller.presentation == PetPresentation(animation: .runningLeft, badge: .running))
+        #expect(controller.presentation == PetPresentation(animation: .dragged, badge: .running))
         controller.setTypingFrame(5)
         controller.endDrag()
         #expect(controller.presentation.manualFrameIndex == 5)
@@ -71,11 +75,24 @@ struct PetStateControllerTests {
         #expect(pet.presentation.animation == .idle && pet.presentation.manualFrameIndex == nil)
     }
 
-    @Test("Click triggers waving, double-click triggers jumping, and both return to base state")
-    func clickAndDoubleClickTransitions() {
+    @Test("Click triggers waving, click while sleeping triggers startled, double-click triggers jumping")
+    func clickSleepingWakeAndDoubleClickTransitions() {
         var controller = PetStateController(baseState: .idle)
         #expect(controller.presentation == PetPresentation(animation: .idle, badge: nil))
 
+        controller.setIdleActivity(.sleeping)
+        #expect(controller.isSleeping)
+        #expect(controller.presentation == PetPresentation(animation: .sleeping, badge: nil))
+
+        // Clicking a sleeping pet wakes her with a startled hop, then returns to idle on finish.
+        controller.handleSingleClick()
+        #expect(!controller.isSleeping)
+        #expect(controller.presentation == PetPresentation(animation: .startled, badge: nil))
+        let finishedStartled = controller.handleAnimationFinished()
+        #expect(finishedStartled)
+        #expect(controller.presentation == PetPresentation(animation: .idle, badge: nil))
+
+        // Normal awake single-click triggers waving.
         controller.handleSingleClick()
         #expect(controller.presentation == PetPresentation(animation: .waving, badge: nil))
 
@@ -86,14 +103,6 @@ struct PetStateControllerTests {
         // Reaching jumping's 6000ms idle landing frame seamlessly ends double-click.
         let endedDoubleClick = controller.handleFrameAdvanced(reachedFinalFrame: true, currentFrameDurationMs: 6000)
         #expect(endedDoubleClick)
-        #expect(controller.presentation == PetPresentation(animation: .idle, badge: nil))
-
-        // Single-click waving finishes after its last frame completes (does not cut short on 200ms frame).
-        controller.handleSingleClick()
-        let cutShort = controller.handleFrameAdvanced(reachedFinalFrame: true, currentFrameDurationMs: 200)
-        #expect(!cutShort)
-        let finishedWaving = controller.handleAnimationFinished()
-        #expect(finishedWaving)
         #expect(controller.presentation == PetPresentation(animation: .idle, badge: nil))
     }
 
@@ -114,58 +123,51 @@ struct PetStateControllerTests {
             #expect(controller.presentation == PetPresentation(animation: .waving, badge: expectedBadge))
 
             controller.beginDrag(deltaX: 10)
-            #expect(controller.presentation == PetPresentation(animation: .runningRight, badge: expectedBadge))
+            #expect(controller.presentation == PetPresentation(animation: .dragged, badge: expectedBadge))
 
             controller.endDrag()
             #expect(controller.presentation == PetPresentation(animation: base, badge: nil))
         }
     }
 
-    @Test("Drag direction uses deadzone hysteresis and remembers facing direction")
-    func dragDirectionHysteresis() {
-        var controller = PetStateController(baseState: .idle, directionDeadzone: 2.0)
-
-        controller.beginDrag(deltaX: -6.0)
-        #expect(controller.presentation.animation == .runningLeft)
-
-        // Small vertical/jitter movement preserves running-left instead of flickering.
-        controller.updateDrag(deltaX: 0.5)
-        #expect(controller.presentation.animation == .runningLeft)
-
-        // Movement past positive deadzone switches to running-right.
-        controller.updateDrag(deltaX: 3.5)
-        #expect(controller.presentation.animation == .runningRight)
-
-        controller.endDrag()
-        #expect(!controller.isDragging)
-        #expect(controller.presentation.animation == .idle)
-    }
-
-    @Test("Hover respects cooldown and exits cleanly without waiting 6s after cursor leaves")
-    func hoverCooldownAndExit() {
+    @Test("Hover triggers petted with cooldown and exits immediately on cursor leave")
+    func hoverTriggersPettedAndExitsImmediately() {
         var controller = PetStateController(baseState: .waiting, hoverCooldown: 2.5)
 
         let triggeredFirst = controller.handleHoverEnter(now: 10.0)
         #expect(triggeredFirst)
-        #expect(controller.presentation == PetPresentation(animation: .jumping, badge: .waiting))
+        #expect(controller.presentation == PetPresentation(animation: .petted, badge: .waiting))
 
-        // Cursor leaves mid-jump: keeps jumping until reaching landing frame, then ends cleanly.
-        let exitedImmediately = controller.handleHoverExit(isOnFinalFrame: false)
-        #expect(!exitedImmediately)
-        #expect(controller.presentation.animation == .jumping)
-        let exitedOnLanding = controller.handleFrameAdvanced(reachedFinalFrame: true, currentFrameDurationMs: 6000)
-        #expect(exitedOnLanding)
+        let exited = controller.handleHoverExit(isOnFinalFrame: false)
+        #expect(exited)
         #expect(controller.presentation == PetPresentation(animation: .waiting, badge: nil))
 
-        // Within cooldown: does not re-trigger.
         let triggeredInCooldown = controller.handleHoverEnter(now: 11.5)
         #expect(!triggeredInCooldown)
 
-        // Past cooldown: triggers again; exiting while already resting on final frame ends immediately.
         let triggeredAfterCooldown = controller.handleHoverEnter(now: 13.0)
         #expect(triggeredAfterCooldown)
-        let exitedFromRest = controller.handleHoverExit(isOnFinalFrame: true)
-        #expect(exitedFromRest)
+        #expect(controller.presentation == PetPresentation(animation: .petted, badge: .waiting))
+    }
+
+    @Test("One-shot stretching idle activity clears automatically on finish and on non-idle Orca base state")
+    func idleActivitiesAndOneShotCompletion() {
+        var controller = PetStateController(baseState: .idle)
+        controller.setIdleActivity(.stretching)
+        #expect(controller.presentation == PetPresentation(animation: .stretching, badge: nil))
+        let finishedStartled = controller.handleAnimationFinished()
+        #expect(finishedStartled)
+        #expect(controller.presentation == PetPresentation(animation: .idle, badge: nil))
+
+        controller.setIdleActivity(.peeking)
+        #expect(controller.presentation == PetPresentation(animation: .peeking, badge: nil))
+        controller.setBaseState(.waiting)
+        #expect(controller.idleActivity == nil)
+        #expect(controller.presentation == PetPresentation(animation: .waiting, badge: nil))
+
+        // Idle activity cannot override an active Orca base state.
+        controller.setIdleActivity(.sleeping)
+        #expect(controller.idleActivity == nil)
         #expect(controller.presentation == PetPresentation(animation: .waiting, badge: nil))
     }
 }

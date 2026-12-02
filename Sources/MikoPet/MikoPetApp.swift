@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var spriteSheet: SpriteSheet?
     private var animator: SpriteAnimator?
     private var stateController = PetStateController(baseState: .idle)
+    private var idleEngine = IdleCompanionEngine()
     private var typingEngine = TypingRhythmEngine()
     private var agentTracker = OrcaAgentStateTracker(scope: .allWorkspaces)
     private var syncStatus: OrcaSyncStatus = .orcaOffline
@@ -32,6 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var panel: PetPanel?
     private var petView: PetContentView?
     private var frameTimer: Timer?
+    private var idleBehaviorTimer: Timer?
+    private var strollTimer: Timer?
+    private var lastStrollTickTime: TimeInterval?
     private var typingTimer: Timer?
     private var typingTimerGeneration: UInt64 = 0
     private var failureDecayTimer: Timer?
@@ -70,6 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         stopFrameTimer()
+        stopIdleBehaviorTimer()
+        stopStrollTimer(persistOrigin: false)
         stopTypingTimer()
         stopFailureDecayTimer()
         keyboardController.stop()
@@ -107,6 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let panel = PetPanel(contentRect: initialRect)
         let view = PetContentView(frame: NSRect(origin: .zero, size: initialRect.size))
         view.autoresizingMask = [.width, .height]
+        view.setRenderingMode(spriteSheet?.manifest.effectiveRenderingMode ?? .smooth)
 
         view.onSingleClick = { [weak self] in
             self?.handleSingleClick()
@@ -209,17 +216,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let isNewFailureAlert = currentAlertID != nil && currentAlertID != lastAppliedFailureAlertID
         lastAppliedFailureAlertID = currentAlertID
 
-        let baseChanged = stateController.baseState != targetState
+        let oldBase = stateController.baseState
+        let baseChanged = oldBase != targetState
+        var resetForPostWorkStretch = false
         if baseChanged {
             stateController.setBaseState(targetState)
+            if previewStateOverride == nil {
+                if let postWork = idleEngine.noteBaseStateChanged(from: oldBase, to: targetState, now: monotonicNow()) {
+                    stateController.setIdleActivity(postWork)
+                    resetForPostWorkStretch = true
+                }
+            }
         }
         if baseChanged || isNewFailureAlert || forceSyncPresentation {
             syncPresentation(
-                resetAnimationIfSame: isNewFailureAlert &&
+                resetAnimationIfSame: resetForPostWorkStretch || (isNewFailureAlert &&
                     stateController.interaction == nil &&
-                    !stateController.isTyping
+                    !stateController.isTyping)
             )
         }
+        syncIdleCompanion()
     }
 
     private func syncFailureDecayTimer() {
@@ -319,6 +335,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let now = monotonicNow()
+        stopStrollTimer(persistOrigin: true)
+        idleEngine.noteUserOrAgentActivity(now: now)
+        stopIdleBehaviorTimer()
         let frame = typingEngine.registerTap(now: now)
         stateController.setTypingFrame(frame)
         scheduleTypingTimerIfNeeded(now: now)
@@ -361,6 +380,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             scheduleTypingTimerIfNeeded(now: now)
         }
         syncPresentation(resetAnimationIfSame: false)
+        if nextFrame == nil {
+            syncIdleCompanion()
+        }
     }
 
     private func advanceTypingStateIfNeeded() {
@@ -382,6 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stateController.cancelTyping()
         if syncUI && wasTyping {
             syncPresentation(resetAnimationIfSame: false)
+            syncIdleCompanion()
         }
     }
 
@@ -454,15 +477,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ) {
                 advanceTypingStateIfNeeded()
                 syncPresentation(resetAnimationIfSame: false)
+                syncIdleCompanion()
                 return
             }
             renderCurrentFrame()
             scheduleNextFrameIfNeeded()
 
         case .finished:
+            let finishedOneShotIdle = (stateController.interaction == nil && stateController.idleActivity?.isOneShot == true)
             if stateController.handleAnimationFinished() {
+                if finishedOneShotIdle {
+                    idleEngine.noteOneShotActivityFinished(now: monotonicNow())
+                }
                 advanceTypingStateIfNeeded()
                 syncPresentation(resetAnimationIfSame: false)
+                syncIdleCompanion()
             } else {
                 renderCurrentFrame()
             }
@@ -472,15 +501,161 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // MARK: - Autonomous Idle Companion
+
+    private var canRunIdleCompanion: Bool {
+        isPanelVisible &&
+            !manuallyHidden &&
+            previewStateOverride == nil &&
+            !orcaTracker.isScreenLocked &&
+            !orcaTracker.isSystemAsleep &&
+            stateController.baseState == .idle &&
+            stateController.interaction == nil &&
+            !stateController.isTyping
+    }
+
+    private func syncIdleCompanion(advanceNow: Bool = false) {
+        guard canRunIdleCompanion else {
+            stopIdleBehaviorTimer()
+            stopStrollTimer(persistOrigin: stateController.isDragging == false && preferences.displayMode == .alwaysOnDesktop)
+            if !isPanelVisible || previewStateOverride != nil || orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep {
+                idleEngine.reset()
+                stateController.cancelIdleActivity()
+            }
+            return
+        }
+
+        let now = monotonicNow()
+        let needsDockStrollCancel: Bool
+        if preferences.displayMode == .dockToOrca, case .strolling = stateController.idleActivity {
+            needsDockStrollCancel = true
+        } else {
+            needsDockStrollCancel = false
+        }
+
+        if advanceNow || needsDockStrollCancel || idleEngine.nextDeadline(now: now) == nil && stateController.idleActivity == nil {
+            let nextActivity = idleEngine.advance(now: now, displayMode: preferences.displayMode)
+            if stateController.idleActivity != nextActivity {
+                let wasStrolling: Bool
+                if case .strolling = stateController.idleActivity { wasStrolling = true } else { wasStrolling = false }
+                let isNowStrolling: Bool
+                if case .strolling = nextActivity { isNowStrolling = true } else { isNowStrolling = false }
+                if wasStrolling && !isNowStrolling {
+                    stopStrollTimer(persistOrigin: true)
+                }
+                stateController.setIdleActivity(nextActivity)
+                syncPresentation(resetAnimationIfSame: nextActivity?.isOneShot == true)
+            }
+        }
+
+        if preferences.displayMode == .alwaysOnDesktop, case .strolling = stateController.idleActivity {
+            startStrollTimerIfNeeded()
+        } else {
+            stopStrollTimer(persistOrigin: false)
+        }
+
+        scheduleIdleBehaviorTimerIfNeeded(now: now)
+    }
+
+    private func scheduleIdleBehaviorTimerIfNeeded(now: TimeInterval) {
+        stopIdleBehaviorTimer()
+        guard canRunIdleCompanion,
+              let deadline = idleEngine.nextDeadline(now: now)
+        else {
+            return
+        }
+        let interval = max(0.05, deadline - now)
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.idleBehaviorTimer = nil
+                self?.syncIdleCompanion(advanceNow: true)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        idleBehaviorTimer = timer
+    }
+
+    private func stopIdleBehaviorTimer() {
+        idleBehaviorTimer?.invalidate()
+        idleBehaviorTimer = nil
+    }
+
+    private func startStrollTimerIfNeeded() {
+        guard strollTimer == nil else { return }
+        lastStrollTickTime = monotonicNow()
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleStrollTick()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        strollTimer = timer
+    }
+
+    private func stopStrollTimer(persistOrigin: Bool) {
+        let wasRunning = strollTimer != nil
+        strollTimer?.invalidate()
+        strollTimer = nil
+        lastStrollTickTime = nil
+        if persistOrigin && wasRunning && preferences.displayMode == .alwaysOnDesktop, let panel {
+            preferences.desktopOrigin = panel.frame.origin
+        }
+    }
+
+    private func handleStrollTick() {
+        guard canRunIdleCompanion,
+              preferences.displayMode == .alwaysOnDesktop,
+              let panel,
+              case let .strolling(direction) = stateController.idleActivity
+        else {
+            stopStrollTimer(persistOrigin: false)
+            return
+        }
+
+        let now = monotonicNow()
+        let dt = min(0.1, max(0.0, now - (lastStrollTickTime ?? now)))
+        lastStrollTickTime = now
+
+        let screens = orcaTracker.currentScreens()
+        let currentFrame = panel.frame
+        let center = CGPoint(x: currentFrame.midX, y: currentFrame.midY)
+        let screenVisible = screens.first(where: { $0.frame.contains(center) })?.visibleFrame
+            ?? screens.first?.visibleFrame
+        guard let screenVisible else { return }
+
+        let stepped = IdleCompanionEngine.stepStrollOrigin(
+            currentOrigin: currentFrame.origin,
+            size: currentFrame.size,
+            direction: direction,
+            deltaSeconds: dt,
+            speedPointsPerSecond: idleEngine.strollSpeedPointsPerSecond,
+            screenVisibleFrame: screenVisible
+        )
+        if stepped.origin != currentFrame.origin {
+            panel.setFrameOrigin(stepped.origin)
+        }
+        if stepped.direction != direction {
+            idleEngine.setStrollDirection(stepped.direction)
+            stateController.setIdleActivity(.strolling(direction: stepped.direction))
+            syncPresentation(resetAnimationIfSame: false)
+        }
+    }
+
     // MARK: - Mouse Interactions
 
     private func handleSingleClick() {
+        stopStrollTimer(persistOrigin: true)
+        stopIdleBehaviorTimer()
+        idleEngine.noteUserOrAgentActivity(now: monotonicNow())
         dismissLiveFailureAlertIfActive()
         stateController.handleSingleClick()
         syncPresentation(resetAnimationIfSame: true)
     }
 
     private func handleDoubleClick() {
+        stopStrollTimer(persistOrigin: true)
+        stopIdleBehaviorTimer()
+        idleEngine.noteUserOrAgentActivity(now: monotonicNow())
         dismissLiveFailureAlertIfActive()
         stateController.handleDoubleClick()
         syncPresentation(resetAnimationIfSame: true)
@@ -488,6 +663,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func handleHoverEnter() {
         if stateController.handleHoverEnter(now: monotonicNow()) {
+            stopStrollTimer(persistOrigin: true)
+            stopIdleBehaviorTimer()
+            idleEngine.noteUserOrAgentActivity(now: monotonicNow())
             syncPresentation(resetAnimationIfSame: true)
         }
     }
@@ -497,10 +675,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if stateController.handleHoverExit(isOnFinalFrame: onFinalFrame) {
             advanceTypingStateIfNeeded()
             syncPresentation(resetAnimationIfSame: false)
+            syncIdleCompanion()
         }
     }
 
     private func handleDragBegan(deltaX: Double) {
+        stopStrollTimer(persistOrigin: false)
+        stopIdleBehaviorTimer()
+        idleEngine.noteUserOrAgentActivity(now: monotonicNow())
         dragStartOrcaWindowID = lastOrcaWindowID
         stateController.beginDrag(deltaX: deltaX)
         syncPresentation(resetAnimationIfSame: false)
@@ -567,6 +749,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             stateController.endDrag()
             advanceTypingStateIfNeeded()
             syncPresentation(resetAnimationIfSame: false)
+            syncIdleCompanion()
 
         case .dockToOrca:
             let process = orcaTracker.currentOrcaProcessStatus()
@@ -614,6 +797,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 stateController.endDrag()
                 advanceTypingStateIfNeeded()
                 syncPresentation(resetAnimationIfSame: false)
+                syncIdleCompanion()
             } else {
                 // Target Orca window closed or changed during the gesture: do not persist a mismatched offset.
                 stateController.endDrag()
@@ -757,14 +941,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             process: process,
             triggerImmediate: !fromAccessibilityInvalidation && triggerImmediatePollIfEligible
         )
+        syncIdleCompanion()
     }
 
     private func hidePanel() {
         isPanelVisible = false
         stopFrameTimer()
+        stopIdleBehaviorTimer()
+        stopStrollTimer(persistOrigin: false)
+        idleEngine.reset()
         resetTypingState(syncUI: false)
         petView?.cancelActiveDrag()
         dragStartOrcaWindowID = nil
+        stateController.cancelIdleActivity()
         if stateController.interaction != nil {
             stateController.cancelTransientInteraction()
             if var animator {
@@ -1167,17 +1356,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func resetPosition() {
+        stopStrollTimer(persistOrigin: false)
+        idleEngine.noteUserOrAgentActivity(now: monotonicNow())
+        stateController.cancelIdleActivity()
         switch preferences.displayMode {
         case .alwaysOnDesktop:
             preferences.desktopOrigin = nil
         case .dockToOrca:
             preferences.orcaDockOffset = .zero
         }
+        syncPresentation(resetAnimationIfSame: false)
         refreshPlacementAndVisibility()
     }
 
     @objc private func selectSizePreset(_ sender: NSMenuItem) {
         guard let preset = PetSizePreset(rawValue: sender.tag) else { return }
+        stopStrollTimer(persistOrigin: true)
         let oldSide = preferences.sizePreset.points
         let newSide = preset.points
         if preferences.displayMode == .alwaysOnDesktop, let origin = preferences.desktopOrigin {
@@ -1245,8 +1439,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func selectLiveMode() {
         previewStateOverride = nil
+        stopIdleBehaviorTimer()
+        stopStrollTimer(persistOrigin: false)
+        idleEngine.reset()
         resetTypingState(syncUI: false)
         stateController.cancelTransientInteraction()
+        stateController.cancelIdleActivity()
         applyEffectiveBaseState(forceSyncPresentation: true)
         refreshPlacementAndVisibility(triggerImmediatePollIfEligible: true)
     }
@@ -1259,9 +1457,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         previewStateOverride = state
         stopFailureDecayTimer()
+        stopIdleBehaviorTimer()
+        stopStrollTimer(persistOrigin: false)
+        idleEngine.reset()
         lastAppliedFailureAlertID = nil
         resetTypingState(syncUI: false)
         stateController.cancelTransientInteraction()
+        stateController.cancelIdleActivity()
         stateController.setBaseState(state)
         syncPresentation(resetAnimationIfSame: true)
         refreshPlacementAndVisibility()

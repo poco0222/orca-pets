@@ -1,5 +1,10 @@
 import Foundation
 
+public enum SpriteRenderingMode: String, Codable, Equatable, Sendable {
+    case pixelated
+    case smooth
+}
+
 public enum PetStateName: String, CaseIterable, Codable, Hashable, Sendable {
     case idle = "idle"
     case runningRight = "running-right"
@@ -10,6 +15,15 @@ public enum PetStateName: String, CaseIterable, Codable, Hashable, Sendable {
     case review = "review"
     case waving = "waving"
     case failed = "failed"
+    case dragged = "dragged"
+    case petted = "petted"
+    case sleeping = "sleeping"
+    case startled = "startled"
+    case stretching = "stretching"
+    case drinking = "drinking"
+    case listening = "listening"
+    case peeking = "peeking"
+    case sitting = "sitting"
 }
 
 public struct AnimationState: Codable, Equatable, Sendable {
@@ -32,6 +46,7 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
 
     public let version: Int
     public let spritesheet: String
+    public let renderingMode: SpriteRenderingMode?
     public let frameWidth: Int
     public let frameHeight: Int
     public let columns: Int
@@ -41,6 +56,7 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
     public init(
         version: Int,
         spritesheet: String,
+        renderingMode: SpriteRenderingMode? = nil,
         frameWidth: Int,
         frameHeight: Int,
         columns: Int,
@@ -49,11 +65,16 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
     ) {
         self.version = version
         self.spritesheet = spritesheet
+        self.renderingMode = renderingMode
         self.frameWidth = frameWidth
         self.frameHeight = frameHeight
         self.columns = columns
         self.rows = rows
         self.states = states
+    }
+
+    public var effectiveRenderingMode: SpriteRenderingMode {
+        renderingMode ?? (version >= 2 ? .smooth : .pixelated)
     }
 
     public var expectedSheetWidth: Int {

@@ -1,8 +1,21 @@
 # MikoPet (orca-pets)
 
-MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）** 与 **M4（可选键盘节奏同步与辅助功能增强 L1 / L2）**。
+MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）**、**M4（可选键盘节奏同步与辅助功能增强 L1 / L2）** 与 **M5（方案 C 高清角色重塑与 18 态桌宠升级）**。
 
 ## 已完成里程碑
+
+### M5 · 方案 C 高清角色重塑与 18 态桌宠升级
+
+- **全新方案 C 软糯治愈桌宠资产**（`Assets/`、`Scripts/build_miko_spritesheet.swift`）：
+  - 全面告别早期侧边栏低分辨率像素风，升级为约 2.2 头身暖可可描边赛璐璐高清 Q 版插画，统一双侧薄荷丝带、帽兜、左胸金星徽章、爪印笔记本与蓬松狐尾设定。
+  - `miko-spritesheet.png` 升级为 `3072×9216`（6 列 × 18 行，每帧 `512×512` 透明直通 RGBA8，经封闭背景空隙剔除与边缘去晕染处理，深浅壁纸均无白边）。
+  - `miko-animations.json` 升级至 schema `v2`，声明 `renderingMode: "smooth"`，保留原有 9 个标准状态键兼容并新增 9 个桌宠专属态（共 18 态）：`dragged`、`petted`、`sleeping`、`startled`、`stretching`、`drinking`、`listening`、`peeking`、`sitting`。
+  - `miko-fox-animated.png` 同步更新为新版 `idle` 透明 APNG 参考动图。
+- **高清平滑渲染与桌宠专属交互**（`Sources/MikoPet/PetPanel.swift`、`Sources/MikoPetCore/PetStateController.swift`、`Sources/MikoPetCore/IdleCompanionEngine.swift`、`Sources/MikoPet/MikoPetApp.swift`）：
+  - `PetContentView` 按清单 `effectiveRenderingMode` 切换 `CALayer` 滤波（`v2` 启用 `.linear` / `.trilinear` 高清平滑渲染，兼容 `v1` `.nearest` 像素模式）。
+  - 拖拽升级为被鼠标拎起悬空踢脚晃荡（`dragged`）；悬停直接触发摸头享受（`petted`，移出即时恢复）；长时间闲置自动抱尾打盹（`sleeping`，零多余定时器唤醒），单击熟睡中的 Miko 触发惊醒小跳（`startled`）；持续工作结束后自动伸懒腰（`stretching`）。
+  - 新增纯函数确定性闲置陪伴调度器 `IdleCompanionEngine`：在空闲可见期轮播托腮看你、捧杯喝热饮、哼歌摇摆、乖巧坐姿、伸懒腰等日常小剧场；仅在全桌面常驻模式穿插屏内夹紧的轻快散步（`running-right` / `running-left`），吸附 Orca 模式绝不漂移离窗；隐藏、锁屏、休眠与预览模式下零闲置定时器唤醒。
+  - 状态栏与右键菜单的 `状态预览 / Preview State` 同步覆盖全部 18 态中英双语标签。
 
 ### M1 · 自包含 9 状态资产与工程骨架
 
@@ -65,10 +78,10 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 ## 常用命令
 
 ```bash
-# 1. 重新合成 9 状态自包含资产（依赖原始外部资产路径，仅在更新素材时运行）
-swift Scripts/merge_miko_assets.swift
+# 1. 从 18 态原始分帧图重建高清透明精灵表、v2 清单与 APNG（仅在更新美术素材时运行）
+swift Scripts/build_miko_spritesheet.swift --source-dir <raw_sheets_dir>
 
-# 2. 运行单元测试（校验资产、动画播放器、状态机、多屏吸附、Orca 白名单解析、单飞子进程轮询与 M4 键鼠/L1/L2 控制器）
+# 2. 运行单元测试（校验 18 态资产、动画播放器、状态机、闲置陪伴引擎、多屏吸附、Orca 白名单解析、单飞子进程轮询与 M4 键鼠/L1/L2 控制器）
 swift test
 
 # 3. 构建并打包 dist/MikoPet.app（默认 release；可传 --debug）

@@ -19,11 +19,50 @@ public struct PetPresentation: Equatable, Sendable {
     }
 }
 
+public enum PetIdleActivity: Equatable, Sendable {
+    public enum StrollDirection: Equatable, Sendable {
+        case left
+        case right
+    }
+
+    case sleeping
+    case stretching
+    case peeking
+    case drinking
+    case listening
+    case sitting
+    case strolling(direction: StrollDirection)
+
+    public var animation: PetStateName {
+        switch self {
+        case .sleeping:
+            return .sleeping
+        case .stretching:
+            return .stretching
+        case .peeking:
+            return .peeking
+        case .drinking:
+            return .drinking
+        case .listening:
+            return .listening
+        case .sitting:
+            return .sitting
+        case let .strolling(direction):
+            return direction == .right ? .runningRight : .runningLeft
+        }
+    }
+
+    public var isOneShot: Bool {
+        self == .stretching
+    }
+}
+
 public enum PetInteraction: Equatable, Sendable {
     case dragging(direction: DragDirection)
     case clicking
     case doubleClicking
-    case hovering(exitRequested: Bool)
+    case wakingStartled
+    case hovering
 
     public enum DragDirection: Equatable, Sendable {
         case left
@@ -31,8 +70,8 @@ public enum PetInteraction: Equatable, Sendable {
     }
 }
 
-/// Pure interaction + agent-state coexistence controller.
-/// Keeps temporary mouse reactions active without hiding important agent states (surfaces them via `PetBadge`).
+/// Pure interaction + agent-state + autonomous idle companion controller.
+/// Keeps temporary mouse reactions and idle micro-actions active without hiding important agent states (surfaced via `PetBadge`).
 public struct PetStateController: Equatable, Sendable {
     public static let defaultDragThreshold: Double = 4.0
     public static let defaultDirectionDeadzone: Double = 2.0
@@ -40,6 +79,7 @@ public struct PetStateController: Equatable, Sendable {
 
     public private(set) var baseState: PetStateName
     public private(set) var interaction: PetInteraction?
+    public private(set) var idleActivity: PetIdleActivity?
     public private(set) var typingFrameIndex: Int?
     public var isTyping: Bool { typingFrameIndex != nil }
     public let hoverCooldown: TimeInterval
@@ -55,6 +95,7 @@ public struct PetStateController: Equatable, Sendable {
     ) {
         self.baseState = baseState
         self.interaction = nil
+        self.idleActivity = nil
         self.hoverCooldown = hoverCooldown
         self.directionDeadzone = directionDeadzone
     }
@@ -66,24 +107,40 @@ public struct PetStateController: Equatable, Sendable {
         return false
     }
 
+    public var isSleeping: Bool {
+        baseState == .idle && interaction == nil && !isTyping && idleActivity == .sleeping
+    }
+
     public var presentation: PetPresentation {
         let animation = resolvedAnimation
         let badge = resolvedBadge(forActiveAnimation: animation)
-        return PetPresentation(animation: animation, badge: badge, manualFrameIndex: interaction == nil ? typingFrameIndex : nil)
+        return PetPresentation(
+            animation: animation,
+            badge: badge,
+            manualFrameIndex: interaction == nil ? typingFrameIndex : nil
+        )
     }
 
     private var resolvedAnimation: PetStateName {
         switch interaction {
         case .none:
-            return isTyping ? .running : baseState
-        case let .dragging(direction):
-            return direction == .right ? .runningRight : .runningLeft
+            if isTyping {
+                return .running
+            }
+            if baseState == .idle, let idleActivity {
+                return idleActivity.animation
+            }
+            return baseState
+        case .dragging:
+            return .dragged
         case .clicking:
             return .waving
         case .doubleClicking:
             return .jumping
+        case .wakingStartled:
+            return .startled
         case .hovering:
-            return .jumping
+            return .petted
         }
     }
 
@@ -100,17 +157,40 @@ public struct PetStateController: Equatable, Sendable {
             return .review
         case .running:
             return .running
-        case .idle, .runningRight, .runningLeft, .jumping, .waving:
+        case .idle, .runningRight, .runningLeft, .jumping, .waving,
+             .dragged, .petted, .sleeping, .startled, .stretching,
+             .drinking, .listening, .peeking, .sitting:
             return nil
         }
     }
 
     public mutating func setBaseState(_ newState: PetStateName) {
         baseState = newState
+        if newState != .idle {
+            idleActivity = nil
+        }
+    }
+
+    public mutating func setIdleActivity(_ newActivity: PetIdleActivity?) {
+        guard let newActivity else {
+            idleActivity = nil
+            return
+        }
+        guard baseState == .idle, interaction == nil, !isTyping else {
+            return
+        }
+        idleActivity = newActivity
+    }
+
+    public mutating func cancelIdleActivity() {
+        idleActivity = nil
     }
 
     public mutating func setTypingFrame(_ frameIndex: Int?) {
         typingFrameIndex = frameIndex
+        if frameIndex != nil {
+            idleActivity = nil
+        }
     }
 
     public mutating func cancelTyping() {
@@ -119,15 +199,19 @@ public struct PetStateController: Equatable, Sendable {
 
     public mutating func handleSingleClick() {
         guard !isDragging else { return }
-        interaction = .clicking
+        let wasSleeping = (baseState == .idle && interaction == nil && !isTyping && idleActivity == .sleeping)
+        idleActivity = nil
+        interaction = wasSleeping ? .wakingStartled : .clicking
     }
 
     public mutating func handleDoubleClick() {
         guard !isDragging else { return }
+        idleActivity = nil
         interaction = .doubleClicking
     }
 
     public mutating func beginDrag(deltaX: Double) {
+        idleActivity = nil
         let direction = resolvedDragDirection(deltaX: deltaX)
         lastDragDirection = direction
         interaction = .dragging(direction: direction)
@@ -158,40 +242,33 @@ public struct PetStateController: Equatable, Sendable {
             return false
         }
         lastHoverTriggerTime = now
-        interaction = .hovering(exitRequested: false)
+        idleActivity = nil
+        interaction = .hovering
         return true
     }
 
-    /// Handles mouse leaving the pet. If hover is already resting on its final frame (e.g. jumping's 6s landing hold),
-    /// ends hover immediately; otherwise marks `exitRequested` so it ends right as the jump finishes.
+    /// Ends looping headpat (`petted`) cleanly as soon as the cursor leaves Miko.
     @discardableResult
-    public mutating func handleHoverExit(isOnFinalFrame: Bool) -> Bool {
+    public mutating func handleHoverExit(isOnFinalFrame: Bool = false) -> Bool {
         guard case .hovering = interaction else { return false }
-        if isOnFinalFrame {
-            interaction = nil
-            return true
-        }
-        interaction = .hovering(exitRequested: true)
-        return false
+        _ = isOnFinalFrame
+        interaction = nil
+        return true
     }
 
     /// Called when the animator advances to a new frame index.
-    /// Ends hover once it reaches the resting final frame after cursor exit, and ends double-click
-    /// when a jump enters a long resting hold frame (e.g. jumping's 6000ms idle landing frame).
+    /// Ends double-click cleanly when `jumping` reaches its long 6000ms idle landing hold frame.
     @discardableResult
     public mutating func handleFrameAdvanced(reachedFinalFrame: Bool, currentFrameDurationMs: Int? = nil) -> Bool {
         guard reachedFinalFrame else { return false }
         switch interaction {
-        case .hovering(exitRequested: true):
-            interaction = nil
-            return true
         case .doubleClicking:
             if let durationMs = currentFrameDurationMs, durationMs >= 1000 {
                 interaction = nil
                 return true
             }
             return false
-        case .hovering(exitRequested: false), .clicking, .dragging, .none:
+        case .hovering, .clicking, .wakingStartled, .dragging, .none:
             return false
         }
     }
@@ -200,10 +277,16 @@ public struct PetStateController: Equatable, Sendable {
     @discardableResult
     public mutating func handleAnimationFinished() -> Bool {
         switch interaction {
-        case .clicking, .doubleClicking, .hovering:
+        case .clicking, .doubleClicking, .wakingStartled:
             interaction = nil
             return true
-        case .dragging, .none:
+        case .hovering, .dragging:
+            return false
+        case .none:
+            if let idleActivity, idleActivity.isOneShot {
+                self.idleActivity = nil
+                return true
+            }
             return false
         }
     }

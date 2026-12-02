@@ -37,11 +37,11 @@ struct SpriteAnimatorTests {
         #expect(!animator.isFinished)
     }
 
-    @Test("Non-looping states (jumping, waving, failed) stop on final frame and report finished")
+    @Test("Non-looping states (jumping, waving, failed, startled, stretching) stop on final frame and report finished")
     func nonLoopingStatesFinishAndHoldLastFrame() throws {
         let manifest = try loadRepoManifest()
 
-        for stateName in [PetStateName.jumping, .waving, .failed] {
+        for stateName in [PetStateName.jumping, .waving, .failed, .startled, .stretching] {
             var animator = SpriteAnimator(manifest: manifest, initialState: stateName)
             let state = try #require(manifest.state(for: stateName))
             #expect(!state.loop)
@@ -64,8 +64,8 @@ struct SpriteAnimatorTests {
         }
     }
 
-    @Test("Supports switching across all 9 manifest states and respects resetIfSame")
-    func supportsAllNineStatesAndResetFlag() throws {
+    @Test("Supports switching across all 18 manifest states and respects resetIfSame")
+    func supportsAllStatesAndResetFlag() throws {
         let manifest = try loadRepoManifest()
         var animator = SpriteAnimator(manifest: manifest, initialState: .idle)
 

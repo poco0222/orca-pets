@@ -87,9 +87,9 @@ public struct AppStrings: Equatable, Sendable {
         case .idle:
             return pick(zh: "待机", en: "idle")
         case .runningRight:
-            return pick(zh: "向右奔跑", en: "running-right")
+            return pick(zh: "向右散步", en: "running-right")
         case .runningLeft:
-            return pick(zh: "向左奔跑", en: "running-left")
+            return pick(zh: "向左散步", en: "running-left")
         case .jumping:
             return pick(zh: "跳跃", en: "jumping")
         case .waiting:
@@ -102,6 +102,24 @@ public struct AppStrings: Equatable, Sendable {
             return pick(zh: "挥手", en: "waving")
         case .failed:
             return pick(zh: "异常", en: "failed")
+        case .dragged:
+            return pick(zh: "被拎起", en: "dragged")
+        case .petted:
+            return pick(zh: "摸头享受", en: "petted")
+        case .sleeping:
+            return pick(zh: "抱尾打盹", en: "sleeping")
+        case .startled:
+            return pick(zh: "惊醒", en: "startled")
+        case .stretching:
+            return pick(zh: "伸懒腰", en: "stretching")
+        case .drinking:
+            return pick(zh: "喝热饮", en: "drinking")
+        case .listening:
+            return pick(zh: "哼歌摇摆", en: "listening")
+        case .peeking:
+            return pick(zh: "托腮看你", en: "peeking")
+        case .sitting:
+            return pick(zh: "乖巧坐姿", en: "sitting")
         }
     }
 

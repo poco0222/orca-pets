@@ -68,8 +68,8 @@ final class PetContentView: NSView {
 
         spriteLayer.frame = NSRect(origin: .zero, size: frameRect.size)
         spriteLayer.contentsGravity = .resizeAspect
-        spriteLayer.magnificationFilter = .nearest
-        spriteLayer.minificationFilter = .nearest
+        spriteLayer.magnificationFilter = .linear
+        spriteLayer.minificationFilter = .trilinear
         spriteLayer.actions = noImplicitAnimations
         rootLayer.addSublayer(spriteLayer)
 
@@ -120,6 +120,20 @@ final class PetContentView: NSView {
         )
         addTrackingArea(area)
         trackingArea = area
+    }
+
+    func setRenderingMode(_ mode: SpriteRenderingMode) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        switch mode {
+        case .pixelated:
+            spriteLayer.magnificationFilter = .nearest
+            spriteLayer.minificationFilter = .nearest
+        case .smooth:
+            spriteLayer.magnificationFilter = .linear
+            spriteLayer.minificationFilter = .trilinear
+        }
+        CATransaction.commit()
     }
 
     func update(frameImage: CGImage?, badge: PetBadge?) {
