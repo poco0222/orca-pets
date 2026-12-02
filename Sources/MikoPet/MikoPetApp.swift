@@ -1,0 +1,1289 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import MikoPetCore
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var statusItem: NSStatusItem?
+    private let preferences = PetPreferences()
+    private let orcaTracker = OrcaWindowTracker()
+    private let orcaPoller = OrcaStatePoller()
+    private lazy var keyboardController = KeyboardSyncController(
+        driver: CGEventTapKeyboardDriver(),
+        currentFrontmostPID: { [weak self] in
+            self?.orcaTracker.currentFrontmostApplicationPID()
+        }
+    )
+    private let accessibilityController = AccessibilityTrackingController(
+        driver: AXOrcaWindowDriver()
+    )
+
+    private var spriteSheet: SpriteSheet?
+    private var animator: SpriteAnimator?
+    private var stateController = PetStateController(baseState: .idle)
+    private var typingEngine = TypingRhythmEngine()
+    private var agentTracker = OrcaAgentStateTracker(scope: .allWorkspaces)
+    private var syncStatus: OrcaSyncStatus = .orcaOffline
+    private var previewStateOverride: PetStateName?
+    private var lastAppliedFailureAlertID: UInt64?
+    private var assetErrorDescription: String?
+
+    private var panel: PetPanel?
+    private var petView: PetContentView?
+    private var frameTimer: Timer?
+    private var typingTimer: Timer?
+    private var typingTimerGeneration: UInt64 = 0
+    private var failureDecayTimer: Timer?
+
+    private var manuallyHidden = false
+    private var isPanelVisible = false
+    private var wasOrcaFrontmost = false
+    private var lastTrackedOrcaPID: Int32?
+    private var lastOrcaWindowFrame: CGRect?
+    private var lastOrcaWindowID: UInt32?
+    private var dragStartOrcaWindowID: UInt32?
+    private var isRefreshingPlacement = false
+    private var inputMonitoringSettingsFallbackHint = false
+    private var accessibilitySettingsFallbackHint = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        agentTracker = OrcaAgentStateTracker(scope: preferences.agentScope)
+        setupStatusBar()
+
+        do {
+            let assets = try AssetResolver.loadAssets()
+            let sheet = try SpriteSheet(assets: assets)
+            spriteSheet = sheet
+            animator = SpriteAnimator(manifest: assets.manifest, initialState: stateController.baseState)
+            setupPetPanel()
+            setupEnhancements()
+            setupOrcaPolling()
+            setupOrcaTracking()
+            refreshPlacementAndVisibility()
+            renderCurrentFrame()
+        } catch {
+            assetErrorDescription = error.localizedDescription
+            fputs("MikoPet asset load failed: \(error.localizedDescription)\n", stderr)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        stopFrameTimer()
+        stopTypingTimer()
+        stopFailureDecayTimer()
+        keyboardController.stop()
+        accessibilityController.stop()
+        orcaPoller.stop()
+        orcaTracker.stopObserving()
+    }
+
+    // MARK: - Setup
+
+    private func setupStatusBar() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            if let symbol = NSImage(
+                systemSymbolName: "pawprint.fill",
+                accessibilityDescription: "MikoPet"
+            ) {
+                symbol.isTemplate = true
+                button.image = symbol
+            } else {
+                button.title = "Miko"
+            }
+            button.toolTip = "MikoPet"
+        }
+
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        statusItem = item
+    }
+
+    private func setupPetPanel() {
+        let side = preferences.sizePreset.points
+        let initialRect = NSRect(x: 0, y: 0, width: side, height: side)
+        let panel = PetPanel(contentRect: initialRect)
+        let view = PetContentView(frame: NSRect(origin: .zero, size: initialRect.size))
+        view.autoresizingMask = [.width, .height]
+
+        view.onSingleClick = { [weak self] in
+            self?.handleSingleClick()
+        }
+        view.onDoubleClick = { [weak self] in
+            self?.handleDoubleClick()
+        }
+        view.onHoverEnter = { [weak self] in
+            self?.handleHoverEnter()
+        }
+        view.onHoverExit = { [weak self] in
+            self?.handleHoverExit()
+        }
+        view.onDragBegan = { [weak self] deltaX in
+            self?.handleDragBegan(deltaX: deltaX)
+        }
+        view.onDragMoved = { [weak self] proposedOrigin, deltaX in
+            self?.handleDragMoved(proposedOrigin: proposedOrigin, deltaX: deltaX)
+        }
+        view.onDragEnded = { [weak self] finalOrigin in
+            self?.handleDragEnded(finalOrigin: finalOrigin)
+        }
+        view.onRequestContextMenu = { [weak self] in
+            let menu = NSMenu()
+            self?.populateMenu(menu)
+            return menu
+        }
+
+        panel.contentView = view
+        self.panel = panel
+        self.petView = view
+    }
+
+    private func setupEnhancements() {
+        keyboardController.onTypingTap = { [weak self] in
+            self?.handleKeyboardTap()
+        }
+        keyboardController.onTypingShouldReset = { [weak self] in
+            self?.resetTypingState()
+        }
+        accessibilityController.onGeometryInvalidated = { [weak self] in
+            guard let self, !self.isRefreshingPlacement else { return }
+            self.refreshPlacementAndVisibility(
+                triggerImmediatePollIfEligible: false,
+                fromAccessibilityInvalidation: true
+            )
+        }
+    }
+
+    private func setupOrcaPolling() {
+        orcaPoller.onEvent = { [weak self] event in
+            self?.handlePollEvent(event)
+        }
+    }
+
+    private func setupOrcaTracking() {
+        orcaTracker.onChange = { [weak self] reason in
+            self?.handleTrackerChange(reason)
+        }
+        orcaTracker.startObserving()
+    }
+
+    private func handleTrackerChange(_ reason: OrcaTrackerChangeReason) {
+        refreshPlacementAndVisibility(spaceChanged: reason == .spaceChanged)
+    }
+
+    // MARK: - Orca Agent State Sync
+
+    private func monotonicNow() -> TimeInterval {
+        ProcessInfo.processInfo.systemUptime
+    }
+
+    private func handlePollEvent(_ event: OrcaStatePoller.PollEvent) {
+        switch event {
+        case .baselineResetRequired:
+            agentTracker.resetBaseline(clearState: true)
+            syncFailureDecayTimer()
+            applyEffectiveBaseState()
+
+        case let .snapshot(snapshot):
+            _ = agentTracker.ingest(snapshot, now: monotonicNow())
+            syncFailureDecayTimer()
+            applyEffectiveBaseState()
+
+        case let .statusChanged(newStatus):
+            syncStatus = newStatus
+            if newStatus == .orcaOffline || newStatus == .paused || newStatus == .cliUnavailable {
+                agentTracker.resetBaseline(clearState: true)
+                syncFailureDecayTimer()
+                applyEffectiveBaseState()
+            }
+        }
+    }
+
+    private func applyEffectiveBaseState(forceSyncPresentation: Bool = false) {
+        let targetState = previewStateOverride ?? agentTracker.currentState
+        let currentAlertID = (previewStateOverride == nil && targetState == .failed)
+            ? agentTracker.activeFailureAlert?.id
+            : nil
+        let isNewFailureAlert = currentAlertID != nil && currentAlertID != lastAppliedFailureAlertID
+        lastAppliedFailureAlertID = currentAlertID
+
+        let baseChanged = stateController.baseState != targetState
+        if baseChanged {
+            stateController.setBaseState(targetState)
+        }
+        if baseChanged || isNewFailureAlert || forceSyncPresentation {
+            syncPresentation(
+                resetAnimationIfSame: isNewFailureAlert &&
+                    stateController.interaction == nil &&
+                    !stateController.isTyping
+            )
+        }
+    }
+
+    private func syncFailureDecayTimer() {
+        stopFailureDecayTimer()
+        guard previewStateOverride == nil,
+              let alert = agentTracker.activeFailureAlert
+        else {
+            return
+        }
+
+        let alertID = alert.id
+        let remaining = max(0.01, alert.expiresAt - monotonicNow())
+        let timer = Timer(timeInterval: remaining, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleFailureDecayTimerFired(alertID: alertID)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        failureDecayTimer = timer
+    }
+
+    private func stopFailureDecayTimer() {
+        failureDecayTimer?.invalidate()
+        failureDecayTimer = nil
+    }
+
+    private func handleFailureDecayTimerFired(alertID: UInt64) {
+        failureDecayTimer = nil
+        let now = monotonicNow()
+        if agentTracker.expireFailureAlertIfNeeded(now: now, expectedAlertID: alertID) {
+            syncFailureDecayTimer()
+            applyEffectiveBaseState()
+        } else if let current = agentTracker.activeFailureAlert, current.id == alertID {
+            syncFailureDecayTimer()
+        }
+    }
+
+    private func dismissLiveFailureAlertIfActive() {
+        guard previewStateOverride == nil, agentTracker.currentState == .failed else {
+            return
+        }
+        if agentTracker.dismissActiveFailureAlert(now: monotonicNow()) {
+            syncFailureDecayTimer()
+            lastAppliedFailureAlertID = agentTracker.activeFailureAlert?.id
+            stateController.setBaseState(agentTracker.currentState)
+        }
+    }
+
+    private func syncOrcaPoller(process: OrcaProcessStatus, triggerImmediate: Bool = false) {
+        let gainedFrontmost = !wasOrcaFrontmost && process.isFrontmost
+        wasOrcaFrontmost = process.isFrontmost
+
+        let context = OrcaPollContext(
+            displayMode: preferences.displayMode,
+            isManuallyPaused: preferences.isOrcaSyncPaused,
+            isManuallyHidden: manuallyHidden,
+            isPreviewOverrideActive: previewStateOverride != nil,
+            isScreenLocked: orcaTracker.isScreenLocked,
+            isSystemAsleep: orcaTracker.isSystemAsleep,
+            isOrcaRunning: process.isRunning,
+            isOrcaFrontmost: process.isFrontmost,
+            isOrcaHidden: process.isHidden,
+            isPanelVisible: isPanelVisible,
+            orcaPID: process.pid
+        )
+        let executableURL = process.isRunning
+            ? OrcaCLIRunner.resolveExecutableURL(runningOrcaBundleURL: process.bundleURL)
+            : nil
+        orcaPoller.update(
+            context: context,
+            executableURL: executableURL,
+            triggerImmediateIfEligible: triggerImmediate || gainedFrontmost
+        )
+    }
+
+    private func syncKeyboardController(process: OrcaProcessStatus) {
+        let context = KeyboardSyncContext(
+            isEnabled: preferences.isKeyboardSyncEnabled,
+            isManuallyHidden: manuallyHidden,
+            isPanelVisible: isPanelVisible,
+            isPreviewOverrideActive: previewStateOverride != nil,
+            isScreenLocked: orcaTracker.isScreenLocked,
+            isSystemAsleep: orcaTracker.isSystemAsleep,
+            isOrcaFrontmost: process.isRunning && process.isFrontmost && !process.isHidden,
+            orcaPID: process.pid
+        )
+        keyboardController.update(context: context)
+    }
+
+    private func handleKeyboardTap() {
+        guard isPanelVisible,
+              previewStateOverride == nil,
+              !manuallyHidden,
+              !orcaTracker.isScreenLocked,
+              !orcaTracker.isSystemAsleep
+        else {
+            return
+        }
+        let now = monotonicNow()
+        let frame = typingEngine.registerTap(now: now)
+        stateController.setTypingFrame(frame)
+        scheduleTypingTimerIfNeeded(now: now)
+        syncPresentation(resetAnimationIfSame: false)
+    }
+
+    private func scheduleTypingTimerIfNeeded(now: TimeInterval) {
+        stopTypingTimer()
+        guard isPanelVisible,
+              let deadline = typingEngine.nextDeadline(now: now)
+        else {
+            return
+        }
+
+        typingTimerGeneration &+= 1
+        let generation = typingTimerGeneration
+        let interval = max(0.01, deadline - now)
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleTypingTimerFired(generation: generation)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        typingTimer = timer
+    }
+
+    private func stopTypingTimer() {
+        typingTimerGeneration &+= 1
+        typingTimer?.invalidate()
+        typingTimer = nil
+    }
+
+    private func handleTypingTimerFired(generation: UInt64) {
+        guard generation == typingTimerGeneration else { return }
+        typingTimer = nil
+        let now = monotonicNow()
+        let nextFrame = typingEngine.advance(now: now)
+        stateController.setTypingFrame(nextFrame)
+        if nextFrame != nil {
+            scheduleTypingTimerIfNeeded(now: now)
+        }
+        syncPresentation(resetAnimationIfSame: false)
+    }
+
+    private func advanceTypingStateIfNeeded() {
+        guard typingEngine.isActive else { return }
+        let now = monotonicNow()
+        let nextFrame = typingEngine.advance(now: now)
+        stateController.setTypingFrame(nextFrame)
+        if nextFrame == nil {
+            stopTypingTimer()
+        } else if typingTimer == nil {
+            scheduleTypingTimerIfNeeded(now: now)
+        }
+    }
+
+    private func resetTypingState(syncUI: Bool = true) {
+        stopTypingTimer()
+        typingEngine.reset()
+        let wasTyping = stateController.isTyping
+        stateController.cancelTyping()
+        if syncUI && wasTyping {
+            syncPresentation(resetAnimationIfSame: false)
+        }
+    }
+
+    // MARK: - Animation & State Sync
+
+    private func syncPresentation(resetAnimationIfSame: Bool) {
+        guard var animator else { return }
+        let presentation = stateController.presentation
+        let changed = animator.setState(presentation.animation, resetIfSame: resetAnimationIfSame)
+        self.animator = animator
+
+        renderCurrentFrame()
+        if presentation.manualFrameIndex != nil {
+            stopFrameTimer()
+        } else if changed || (isPanelVisible && frameTimer == nil && animator.currentFrameDurationMs != nil) {
+            scheduleNextFrameIfNeeded()
+        }
+    }
+
+    private func renderCurrentFrame() {
+        guard let animator, let spriteSheet, let petView else { return }
+        let presentation = stateController.presentation
+        let frameIndex = presentation.manualFrameIndex ?? animator.frameIndex
+        let frameImage = spriteSheet.frame(for: presentation.animation, index: frameIndex)
+        petView.update(frameImage: frameImage, badge: presentation.badge)
+    }
+
+    private func scheduleNextFrameIfNeeded() {
+        stopFrameTimer()
+        guard isPanelVisible,
+              stateController.presentation.manualFrameIndex == nil,
+              let animator,
+              let durationMs = animator.currentFrameDurationMs
+        else {
+            return
+        }
+
+        let interval = max(0.016, Double(durationMs) / 1000.0)
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.advanceAnimationTick()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        frameTimer = timer
+    }
+
+    private func stopFrameTimer() {
+        frameTimer?.invalidate()
+        frameTimer = nil
+    }
+
+    private func advanceAnimationTick() {
+        frameTimer = nil
+        guard isPanelVisible,
+              stateController.presentation.manualFrameIndex == nil,
+              var animator
+        else {
+            return
+        }
+
+        let result = animator.advanceFrame()
+        self.animator = animator
+
+        switch result {
+        case .frameChanged:
+            if stateController.handleFrameAdvanced(
+                reachedFinalFrame: animator.isOnLastFrame,
+                currentFrameDurationMs: animator.currentFrameDurationMs
+            ) {
+                advanceTypingStateIfNeeded()
+                syncPresentation(resetAnimationIfSame: false)
+                return
+            }
+            renderCurrentFrame()
+            scheduleNextFrameIfNeeded()
+
+        case .finished:
+            if stateController.handleAnimationFinished() {
+                advanceTypingStateIfNeeded()
+                syncPresentation(resetAnimationIfSame: false)
+            } else {
+                renderCurrentFrame()
+            }
+
+        case .unchanged:
+            break
+        }
+    }
+
+    // MARK: - Mouse Interactions
+
+    private func handleSingleClick() {
+        dismissLiveFailureAlertIfActive()
+        stateController.handleSingleClick()
+        syncPresentation(resetAnimationIfSame: true)
+    }
+
+    private func handleDoubleClick() {
+        dismissLiveFailureAlertIfActive()
+        stateController.handleDoubleClick()
+        syncPresentation(resetAnimationIfSame: true)
+    }
+
+    private func handleHoverEnter() {
+        if stateController.handleHoverEnter(now: monotonicNow()) {
+            syncPresentation(resetAnimationIfSame: true)
+        }
+    }
+
+    private func handleHoverExit() {
+        let onFinalFrame = animator?.isOnLastFrame ?? false
+        if stateController.handleHoverExit(isOnFinalFrame: onFinalFrame) {
+            advanceTypingStateIfNeeded()
+            syncPresentation(resetAnimationIfSame: false)
+        }
+    }
+
+    private func handleDragBegan(deltaX: Double) {
+        dragStartOrcaWindowID = lastOrcaWindowID
+        stateController.beginDrag(deltaX: deltaX)
+        syncPresentation(resetAnimationIfSame: false)
+    }
+
+    private func clampOriginForCurrentMode(
+        _ proposedOrigin: CGPoint,
+        size: CGSize,
+        screens: [ScreenMetrics],
+        orcaFrame: CGRect?
+    ) -> CGPoint {
+        switch preferences.displayMode {
+        case .alwaysOnDesktop:
+            return WindowPlacement.clampOrigin(proposedOrigin, size: size, across: screens)
+        case .dockToOrca:
+            if let orcaFrame {
+                return WindowPlacement.clampDockedOrigin(
+                    proposedOrigin,
+                    size: size,
+                    orcaFrame: orcaFrame,
+                    screens: screens,
+                    screensHaveSeparateSpaces: orcaTracker.screensHaveSeparateSpaces
+                )
+            }
+            return WindowPlacement.clampOrigin(proposedOrigin, size: size, across: screens)
+        }
+    }
+
+    private func handleDragMoved(proposedOrigin: CGPoint, deltaX: Double) {
+        guard let panel else { return }
+        let screens = orcaTracker.currentScreens()
+        let clampedOrigin = clampOriginForCurrentMode(
+            proposedOrigin,
+            size: panel.frame.size,
+            screens: screens,
+            orcaFrame: lastOrcaWindowFrame
+        )
+        panel.setFrameOrigin(clampedOrigin)
+
+        let previousPresentation = stateController.presentation
+        stateController.updateDrag(deltaX: deltaX)
+        if stateController.presentation != previousPresentation {
+            syncPresentation(resetAnimationIfSame: false)
+        }
+    }
+
+    private func handleDragEnded(finalOrigin: CGPoint) {
+        guard let panel else { return }
+        let screens = orcaTracker.currentScreens()
+        let startedWindowID = dragStartOrcaWindowID
+        dragStartOrcaWindowID = nil
+
+        switch preferences.displayMode {
+        case .alwaysOnDesktop:
+            let clampedOrigin = clampOriginForCurrentMode(
+                finalOrigin,
+                size: panel.frame.size,
+                screens: screens,
+                orcaFrame: nil
+            )
+            panel.setFrameOrigin(clampedOrigin)
+            preferences.desktopOrigin = clampedOrigin
+
+            stateController.endDrag()
+            advanceTypingStateIfNeeded()
+            syncPresentation(resetAnimationIfSame: false)
+
+        case .dockToOrca:
+            let process = orcaTracker.currentOrcaProcessStatus()
+            let lockedOrAsleep = orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep
+            let resolution: OrcaWindowResolution
+            if !manuallyHidden && !lockedOrAsleep {
+                resolution = orcaTracker.currentOrcaResolution(
+                    for: process,
+                    screens: screens,
+                    preferredAXCGFrame: accessibilityController.cachedAXCGFrame,
+                    preferredWindowID: accessibilityController.trackedWindowID
+                )
+                if let pid = process.pid {
+                    accessibilityController.recordMatchedWindowID(
+                        resolution.selectedWindow?.usedAccessibilityMatch == true
+                            ? resolution.selectedWindow?.windowID
+                            : nil,
+                        forPID: pid
+                    )
+                }
+            } else {
+                resolution = .notRunning
+            }
+
+            let freshWindow = resolution.selectedWindow
+            let targetUnchanged = freshWindow != nil &&
+                (startedWindowID == nil || freshWindow?.windowID == startedWindowID)
+
+            lastOrcaWindowFrame = freshWindow?.appKitFrame
+            lastOrcaWindowID = freshWindow?.windowID
+
+            if let freshWindow, targetUnchanged {
+                let clampedOrigin = clampOriginForCurrentMode(
+                    finalOrigin,
+                    size: panel.frame.size,
+                    screens: screens,
+                    orcaFrame: freshWindow.appKitFrame
+                )
+                panel.setFrameOrigin(clampedOrigin)
+                preferences.orcaDockOffset = WindowPlacement.dockOffset(
+                    forPanelOrigin: clampedOrigin,
+                    petSize: panel.frame.size,
+                    orcaFrame: freshWindow.appKitFrame
+                )
+                stateController.endDrag()
+                advanceTypingStateIfNeeded()
+                syncPresentation(resetAnimationIfSame: false)
+            } else {
+                // Target Orca window closed or changed during the gesture: do not persist a mismatched offset.
+                stateController.endDrag()
+                advanceTypingStateIfNeeded()
+                syncPresentation(resetAnimationIfSame: false)
+                refreshPlacementAndVisibility(
+                    precomputedDockResolution: (process: process, screens: screens, resolution: resolution)
+                )
+            }
+        }
+    }
+
+    // MARK: - Window Placement & Visibility
+
+    private func refreshPlacementAndVisibility(
+        triggerImmediatePollIfEligible: Bool = false,
+        fromAccessibilityInvalidation: Bool = false,
+        spaceChanged: Bool = false,
+        precomputedDockResolution: (process: OrcaProcessStatus, screens: [ScreenMetrics], resolution: OrcaWindowResolution)? = nil
+    ) {
+        guard let panel else { return }
+        isRefreshingPlacement = true
+        defer { isRefreshingPlacement = false }
+
+        if spaceChanged {
+            lastOrcaWindowFrame = nil
+            lastOrcaWindowID = nil
+            accessibilityController.noteSpaceChanged()
+        }
+
+        let mode = preferences.displayMode
+        let process = precomputedDockResolution?.process ?? orcaTracker.currentOrcaProcessStatus()
+        let lockedOrAsleep = orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep
+
+        if lastTrackedOrcaPID != process.pid {
+            lastTrackedOrcaPID = process.pid
+            lastOrcaWindowFrame = nil
+            lastOrcaWindowID = nil
+        }
+        if mode != .dockToOrca || manuallyHidden || lockedOrAsleep ||
+            !process.isRunning || !process.isFrontmost || process.isHidden
+        {
+            lastOrcaWindowFrame = nil
+            lastOrcaWindowID = nil
+        }
+
+        let axContext = AccessibilityTrackingContext(
+            displayMode: mode,
+            isEnabled: preferences.isAccessibilityTrackingEnabled,
+            isManuallyHidden: manuallyHidden,
+            isScreenLocked: orcaTracker.isScreenLocked,
+            isSystemAsleep: orcaTracker.isSystemAsleep,
+            isOrcaRunning: process.isRunning,
+            isOrcaFrontmost: process.isFrontmost,
+            isOrcaHidden: process.isHidden,
+            orcaPID: process.pid
+        )
+        accessibilityController.update(context: axContext)
+
+        let shouldPollGeometry = (mode == .dockToOrca) &&
+            !manuallyHidden &&
+            !lockedOrAsleep &&
+            process.isRunning &&
+            process.isFrontmost &&
+            !process.isHidden
+        orcaTracker.setFollowPollingEnabled(shouldPollGeometry)
+
+        let screens = precomputedDockResolution?.screens ?? orcaTracker.currentScreens()
+        let snapshot: OrcaRuntimeSnapshot
+        let selectedWindow: SelectedOrcaWindow?
+        if mode == .dockToOrca && !manuallyHidden && !lockedOrAsleep {
+            let resolution = precomputedDockResolution?.resolution ?? orcaTracker.currentOrcaResolution(
+                for: process,
+                screens: screens,
+                preferredAXCGFrame: accessibilityController.cachedAXCGFrame,
+                preferredWindowID: accessibilityController.trackedWindowID
+            )
+            snapshot = resolution.snapshot
+            selectedWindow = resolution.selectedWindow
+            if precomputedDockResolution == nil, let pid = process.pid {
+                accessibilityController.recordMatchedWindowID(
+                    selectedWindow?.usedAccessibilityMatch == true ? selectedWindow?.windowID : nil,
+                    forPID: pid
+                )
+            }
+        } else {
+            snapshot = .notRunning
+            selectedWindow = nil
+        }
+
+        if let selectedWindow {
+            lastOrcaWindowFrame = selectedWindow.appKitFrame
+            lastOrcaWindowID = selectedWindow.windowID
+        } else if mode == .dockToOrca {
+            lastOrcaWindowFrame = nil
+            lastOrcaWindowID = nil
+        }
+
+        // Do not fight the user's cursor while actively dragging in desktop or visible docked mode.
+        if stateController.isDragging &&
+            !manuallyHidden &&
+            !lockedOrAsleep &&
+            (mode == .alwaysOnDesktop || (snapshot.isRunning && snapshot.isFrontmost && !snapshot.isHidden && snapshot.frontmostWindowFrame != nil))
+        {
+            syncKeyboardController(process: process)
+            syncOrcaPoller(
+                process: process,
+                triggerImmediate: !fromAccessibilityInvalidation && triggerImmediatePollIfEligible
+            )
+            return
+        }
+
+        let petSize = CGSize(width: preferences.sizePreset.points, height: preferences.sizePreset.points)
+        let decision = WindowPlacement.resolve(
+            mode: mode,
+            manuallyHidden: manuallyHidden,
+            petSize: petSize,
+            savedDesktopOrigin: preferences.desktopOrigin,
+            orcaDockOffset: preferences.orcaDockOffset,
+            screens: screens,
+            orca: snapshot,
+            screensHaveSeparateSpaces: orcaTracker.screensHaveSeparateSpaces
+        )
+
+        if decision.isVisible, let targetFrame = decision.frame {
+            if panel.frame != targetFrame {
+                panel.setFrame(targetFrame, display: true)
+            }
+            if !isPanelVisible {
+                isPanelVisible = true
+                panel.orderFrontRegardless()
+                renderCurrentFrame()
+                scheduleNextFrameIfNeeded()
+            }
+        } else if isPanelVisible {
+            hidePanel()
+        }
+
+        syncKeyboardController(process: process)
+        syncOrcaPoller(
+            process: process,
+            triggerImmediate: !fromAccessibilityInvalidation && triggerImmediatePollIfEligible
+        )
+    }
+
+    private func hidePanel() {
+        isPanelVisible = false
+        stopFrameTimer()
+        resetTypingState(syncUI: false)
+        petView?.cancelActiveDrag()
+        dragStartOrcaWindowID = nil
+        if stateController.interaction != nil {
+            stateController.cancelTransientInteraction()
+            if var animator {
+                animator.setState(stateController.presentation.animation, resetIfSame: false)
+                self.animator = animator
+            }
+        } else if var animator {
+            animator.setState(stateController.presentation.animation, resetIfSame: false)
+            self.animator = animator
+        }
+        panel?.orderOut(nil)
+    }
+
+    // MARK: - Menus
+
+    private var currentStrings: AppStrings {
+        AppStrings(language: preferences.language.resolved())
+    }
+
+    private func refreshEnhancementStatusesForMenu() {
+        keyboardController.refreshPermissionStatus()
+        accessibilityController.refreshPermissionStatus()
+        if keyboardController.status != .permissionNeeded && keyboardController.status != .unavailable {
+            inputMonitoringSettingsFallbackHint = false
+        }
+        if accessibilityController.status != .permissionNeeded {
+            accessibilitySettingsFallbackHint = false
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        populateMenu(menu)
+    }
+
+    private func populateMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let strings = currentStrings
+
+        if let assetErrorDescription {
+            let statusLine = NSMenuItem(title: strings.assetErrorTitle, action: nil, keyEquivalent: "")
+            statusLine.isEnabled = false
+            menu.addItem(statusLine)
+
+            let detailLine = NSMenuItem(title: assetErrorDescription, action: nil, keyEquivalent: "")
+            detailLine.isEnabled = false
+            menu.addItem(detailLine)
+
+            menu.addItem(.separator())
+            addQuitItem(to: menu, strings: strings)
+            return
+        }
+
+        refreshEnhancementStatusesForMenu()
+
+        let syncLabel = strings.syncStatusTitle(
+            syncStatus,
+            isPreview: previewStateOverride != nil,
+            isPaused: preferences.isOrcaSyncPaused
+        )
+        let header = NSMenuItem(
+            title: strings.headerTitle(
+                state: stateController.baseState,
+                syncStatus: syncLabel,
+                displayMode: preferences.displayMode
+            ),
+            action: nil,
+            keyEquivalent: ""
+        )
+        header.isEnabled = false
+        menu.addItem(header)
+
+        let visibilityItem = NSMenuItem(
+            title: manuallyHidden ? strings.showMiko : strings.hideMiko,
+            action: #selector(toggleManualVisibility),
+            keyEquivalent: ""
+        )
+        visibilityItem.target = self
+        menu.addItem(visibilityItem)
+
+        menu.addItem(.separator())
+
+        let allWorkspacesItem = NSMenuItem(
+            title: strings.allWorkspaces,
+            action: #selector(selectAllWorkspaces),
+            keyEquivalent: ""
+        )
+        allWorkspacesItem.target = self
+        allWorkspacesItem.state = preferences.agentScope == .allWorkspaces ? .on : .off
+        menu.addItem(allWorkspacesItem)
+
+        let focusedWorkspaceItem = NSMenuItem(
+            title: strings.focusedWorkspaceOnly,
+            action: #selector(selectFocusedWorkspace),
+            keyEquivalent: ""
+        )
+        focusedWorkspaceItem.target = self
+        focusedWorkspaceItem.state = preferences.agentScope == .focusedWorkspace ? .on : .off
+        menu.addItem(focusedWorkspaceItem)
+
+        let syncToggleItem = NSMenuItem(
+            title: preferences.isOrcaSyncPaused ? strings.resumeOrcaSync : strings.pauseOrcaSync,
+            action: #selector(toggleOrcaSyncPaused),
+            keyEquivalent: ""
+        )
+        syncToggleItem.target = self
+        menu.addItem(syncToggleItem)
+
+        menu.addItem(.separator())
+
+        let alwaysDesktopItem = NSMenuItem(
+            title: strings.alwaysOnDesktop,
+            action: #selector(selectAlwaysOnDesktop),
+            keyEquivalent: ""
+        )
+        alwaysDesktopItem.target = self
+        alwaysDesktopItem.state = preferences.displayMode == .alwaysOnDesktop ? .on : .off
+        menu.addItem(alwaysDesktopItem)
+
+        let dockToOrcaItem = NSMenuItem(
+            title: strings.dockToOrcaAutoHide,
+            action: #selector(selectDockToOrca),
+            keyEquivalent: ""
+        )
+        dockToOrcaItem.target = self
+        dockToOrcaItem.state = preferences.displayMode == .dockToOrca ? .on : .off
+        menu.addItem(dockToOrcaItem)
+
+        let resetPosItem = NSMenuItem(
+            title: strings.resetPosition,
+            action: #selector(resetPosition),
+            keyEquivalent: ""
+        )
+        resetPosItem.target = self
+        menu.addItem(resetPosItem)
+
+        menu.addItem(.separator())
+
+        let optionalRoot = NSMenuItem(title: strings.optionalFeaturesMenuTitle, action: nil, keyEquivalent: "")
+        optionalRoot.submenu = buildOptionalFeaturesMenu(strings: strings)
+        menu.addItem(optionalRoot)
+
+        let sizeRoot = NSMenuItem(title: strings.sizeMenuTitle, action: nil, keyEquivalent: "")
+        let sizeMenu = NSMenu()
+        for preset in PetSizePreset.allCases {
+            let item = NSMenuItem(
+                title: strings.sizePresetTitle(preset),
+                action: #selector(selectSizePreset(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.tag = preset.rawValue
+            item.state = preferences.sizePreset == preset ? .on : .off
+            sizeMenu.addItem(item)
+        }
+        sizeRoot.submenu = sizeMenu
+        menu.addItem(sizeRoot)
+
+        let languageRoot = NSMenuItem(title: strings.languageMenuTitle, action: nil, keyEquivalent: "")
+        let languageMenu = NSMenu()
+        for option in AppLanguage.allCases {
+            let item = NSMenuItem(
+                title: strings.languageOptionTitle(option),
+                action: #selector(selectLanguage(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = option.rawValue
+            item.state = preferences.language == option ? .on : .off
+            languageMenu.addItem(item)
+        }
+        languageRoot.submenu = languageMenu
+        menu.addItem(languageRoot)
+
+        let previewRoot = NSMenuItem(title: strings.previewStateMenuTitle, action: nil, keyEquivalent: "")
+        let previewMenu = NSMenu()
+        let liveItem = NSMenuItem(
+            title: strings.liveAutoFromOrca,
+            action: #selector(selectLiveMode),
+            keyEquivalent: ""
+        )
+        liveItem.target = self
+        liveItem.state = previewStateOverride == nil ? .on : .off
+        previewMenu.addItem(liveItem)
+        previewMenu.addItem(.separator())
+
+        for stateName in PetStateName.allCases {
+            let item = NSMenuItem(
+                title: strings.stateTitle(stateName),
+                action: #selector(selectPreviewState(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = stateName.rawValue
+            item.state = previewStateOverride == stateName ? .on : .off
+            previewMenu.addItem(item)
+        }
+        previewRoot.submenu = previewMenu
+        menu.addItem(previewRoot)
+
+        menu.addItem(.separator())
+        addQuitItem(to: menu, strings: strings)
+    }
+
+    private func buildOptionalFeaturesMenu(strings: AppStrings) -> NSMenu {
+        let submenu = NSMenu()
+
+        let keyboardToggle = NSMenuItem(
+            title: strings.keyboardRhythmSync,
+            action: #selector(toggleKeyboardSync),
+            keyEquivalent: ""
+        )
+        keyboardToggle.target = self
+        keyboardToggle.state = preferences.isKeyboardSyncEnabled ? .on : .off
+        submenu.addItem(keyboardToggle)
+
+        let keyboardStatusItem = NSMenuItem(
+            title: strings.statusLine(strings.keyboardStatusTitle(keyboardController.status)),
+            action: nil,
+            keyEquivalent: ""
+        )
+        keyboardStatusItem.isEnabled = false
+        submenu.addItem(keyboardStatusItem)
+
+        if preferences.isKeyboardSyncEnabled {
+            switch keyboardController.status {
+            case .permissionNeeded:
+                let requestItem = NSMenuItem(
+                    title: strings.requestInputMonitoringAccess,
+                    action: #selector(requestInputMonitoringPermission),
+                    keyEquivalent: ""
+                )
+                requestItem.target = self
+                submenu.addItem(requestItem)
+
+                let settingsItem = NSMenuItem(
+                    title: strings.openInputMonitoringSettings,
+                    action: #selector(openInputMonitoringSettings),
+                    keyEquivalent: ""
+                )
+                settingsItem.target = self
+                submenu.addItem(settingsItem)
+
+                let reopenHint = NSMenuItem(
+                    title: strings.inputMonitoringReopenHint,
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                reopenHint.isEnabled = false
+                submenu.addItem(reopenHint)
+
+                if inputMonitoringSettingsFallbackHint {
+                    let pathHint = NSMenuItem(
+                        title: strings.inputMonitoringSettingsPathHint,
+                        action: nil,
+                        keyEquivalent: ""
+                    )
+                    pathHint.isEnabled = false
+                    submenu.addItem(pathHint)
+                }
+
+            case .unavailable:
+                let retryItem = NSMenuItem(
+                    title: strings.retryKeyboardRhythmSync,
+                    action: #selector(retryKeyboardSync),
+                    keyEquivalent: ""
+                )
+                retryItem.target = self
+                submenu.addItem(retryItem)
+
+                let settingsItem = NSMenuItem(
+                    title: strings.openInputMonitoringSettings,
+                    action: #selector(openInputMonitoringSettings),
+                    keyEquivalent: ""
+                )
+                settingsItem.target = self
+                submenu.addItem(settingsItem)
+
+                let reopenHint = NSMenuItem(
+                    title: strings.inputMonitoringReopenHint,
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                reopenHint.isEnabled = false
+                submenu.addItem(reopenHint)
+
+                if inputMonitoringSettingsFallbackHint {
+                    let pathHint = NSMenuItem(
+                        title: strings.inputMonitoringSettingsPathHint,
+                        action: nil,
+                        keyEquivalent: ""
+                    )
+                    pathHint.isEnabled = false
+                    submenu.addItem(pathHint)
+                }
+
+            case .off, .standby, .active, .pausedSecureInput:
+                break
+            }
+        }
+
+        submenu.addItem(.separator())
+
+        let accessibilityToggle = NSMenuItem(
+            title: strings.enhancedOrcaTracking,
+            action: #selector(toggleAccessibilityTracking),
+            keyEquivalent: ""
+        )
+        accessibilityToggle.target = self
+        accessibilityToggle.state = preferences.isAccessibilityTrackingEnabled ? .on : .off
+        submenu.addItem(accessibilityToggle)
+
+        let accessibilityStatusItem = NSMenuItem(
+            title: strings.statusLine(strings.accessibilityStatusTitle(accessibilityController.status)),
+            action: nil,
+            keyEquivalent: ""
+        )
+        accessibilityStatusItem.isEnabled = false
+        submenu.addItem(accessibilityStatusItem)
+
+        if preferences.isAccessibilityTrackingEnabled && accessibilityController.status == .permissionNeeded {
+            let requestItem = NSMenuItem(
+                title: strings.requestAccessibilityAccess,
+                action: #selector(requestAccessibilityPermission),
+                keyEquivalent: ""
+            )
+            requestItem.target = self
+            submenu.addItem(requestItem)
+
+            let settingsItem = NSMenuItem(
+                title: strings.openAccessibilitySettings,
+                action: #selector(openAccessibilitySettings),
+                keyEquivalent: ""
+            )
+            settingsItem.target = self
+            submenu.addItem(settingsItem)
+
+            if accessibilitySettingsFallbackHint {
+                let pathHint = NSMenuItem(
+                    title: strings.accessibilitySettingsPathHint,
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                pathHint.isEnabled = false
+                submenu.addItem(pathHint)
+            }
+        }
+
+        return submenu
+    }
+
+    private func addQuitItem(to menu: NSMenu, strings: AppStrings) {
+        let quitItem = NSMenuItem(
+            title: strings.quitMikoPet,
+            action: #selector(quitApp),
+            keyEquivalent: "q"
+        )
+        quitItem.target = self
+        menu.addItem(quitItem)
+    }
+
+    // MARK: - Menu Actions
+
+    @objc private func toggleManualVisibility() {
+        manuallyHidden.toggle()
+        refreshPlacementAndVisibility()
+    }
+
+    @objc private func selectAllWorkspaces() {
+        setAgentScope(.allWorkspaces)
+    }
+
+    @objc private func selectFocusedWorkspace() {
+        setAgentScope(.focusedWorkspace)
+    }
+
+    private func setAgentScope(_ scope: AgentScope) {
+        guard preferences.agentScope != scope else { return }
+        preferences.agentScope = scope
+        _ = agentTracker.setScope(scope, now: monotonicNow())
+        syncFailureDecayTimer()
+        applyEffectiveBaseState()
+        orcaPoller.triggerImmediatePoll()
+    }
+
+    @objc private func toggleOrcaSyncPaused() {
+        preferences.isOrcaSyncPaused.toggle()
+        refreshPlacementAndVisibility(triggerImmediatePollIfEligible: !preferences.isOrcaSyncPaused)
+    }
+
+    @objc private func selectAlwaysOnDesktop() {
+        preferences.displayMode = .alwaysOnDesktop
+        manuallyHidden = false
+        refreshPlacementAndVisibility()
+    }
+
+    @objc private func selectDockToOrca() {
+        preferences.displayMode = .dockToOrca
+        manuallyHidden = false
+        refreshPlacementAndVisibility()
+    }
+
+    @objc private func resetPosition() {
+        switch preferences.displayMode {
+        case .alwaysOnDesktop:
+            preferences.desktopOrigin = nil
+        case .dockToOrca:
+            preferences.orcaDockOffset = .zero
+        }
+        refreshPlacementAndVisibility()
+    }
+
+    @objc private func selectSizePreset(_ sender: NSMenuItem) {
+        guard let preset = PetSizePreset(rawValue: sender.tag) else { return }
+        let oldSide = preferences.sizePreset.points
+        let newSide = preset.points
+        if preferences.displayMode == .alwaysOnDesktop, let origin = preferences.desktopOrigin {
+            // Keep bottom-right edge anchored when resizing in desktop mode.
+            let adjusted = CGPoint(x: origin.x + (oldSide - newSide), y: origin.y)
+            preferences.desktopOrigin = adjusted
+        }
+        preferences.sizePreset = preset
+        refreshPlacementAndVisibility()
+    }
+
+    @objc private func selectLanguage(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let language = AppLanguage(rawValue: raw)
+        else {
+            return
+        }
+        preferences.language = language
+    }
+
+    @objc private func toggleKeyboardSync() {
+        preferences.isKeyboardSyncEnabled.toggle()
+        inputMonitoringSettingsFallbackHint = false
+        if !preferences.isKeyboardSyncEnabled {
+            resetTypingState()
+            refreshPlacementAndVisibility()
+            return
+        }
+        refreshPlacementAndVisibility()
+        if keyboardController.status == .permissionNeeded {
+            keyboardController.requestPermissionAndRefresh()
+        }
+    }
+
+    @objc private func requestInputMonitoringPermission() {
+        keyboardController.requestPermissionAndRefresh()
+    }
+
+    @objc private func openInputMonitoringSettings() {
+        let openedDeepLink = PrivacyPermissions.openInputMonitoringSettings()
+        inputMonitoringSettingsFallbackHint = !openedDeepLink
+    }
+
+    @objc private func retryKeyboardSync() {
+        keyboardController.retryAfterUnavailable()
+    }
+
+    @objc private func toggleAccessibilityTracking() {
+        preferences.isAccessibilityTrackingEnabled.toggle()
+        accessibilitySettingsFallbackHint = false
+        refreshPlacementAndVisibility()
+        if preferences.isAccessibilityTrackingEnabled && accessibilityController.status == .permissionNeeded {
+            accessibilityController.requestPermissionAndRefresh()
+        }
+    }
+
+    @objc private func requestAccessibilityPermission() {
+        accessibilityController.requestPermissionAndRefresh()
+    }
+
+    @objc private func openAccessibilitySettings() {
+        let openedDeepLink = PrivacyPermissions.openAccessibilitySettings()
+        accessibilitySettingsFallbackHint = !openedDeepLink
+    }
+
+    @objc private func selectLiveMode() {
+        previewStateOverride = nil
+        resetTypingState(syncUI: false)
+        stateController.cancelTransientInteraction()
+        applyEffectiveBaseState(forceSyncPresentation: true)
+        refreshPlacementAndVisibility(triggerImmediatePollIfEligible: true)
+    }
+
+    @objc private func selectPreviewState(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let state = PetStateName(rawValue: raw)
+        else {
+            return
+        }
+        previewStateOverride = state
+        stopFailureDecayTimer()
+        lastAppliedFailureAlertID = nil
+        resetTypingState(syncUI: false)
+        stateController.cancelTransientInteraction()
+        stateController.setBaseState(state)
+        syncPresentation(resetAnimationIfSame: true)
+        refreshPlacementAndVisibility()
+    }
+
+    @objc private func quitApp() {
+        NSApplication.shared.terminate(nil)
+    }
+}
+
+@main
+@MainActor
+struct MikoPetApp {
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        let delegate = AppDelegate()
+        app.delegate = delegate
+
+        withExtendedLifetime(delegate) {
+            app.run()
+        }
+    }
+}

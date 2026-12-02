@@ -1,0 +1,22 @@
+# Swift Package Manager & build artifacts
+.build/
+.swiftpm/
+dist/
+DerivedData/
+*.dSYM/
+*.dSYM
+
+# Xcode
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+
+# Local signing certificates & private keys
+*.p12
+*.pem
+*.key
+*.crt
+
+# macOS & local tooling
+.DS_Store
+.codegraph/

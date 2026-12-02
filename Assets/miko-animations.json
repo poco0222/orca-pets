@@ -1,0 +1,117 @@
+{
+  "columns" : 6,
+  "frameHeight" : 512,
+  "frameWidth" : 512,
+  "rows" : 9,
+  "spritesheet" : "miko-spritesheet.png",
+  "states" : {
+    "failed" : {
+      "frameDurationsMs" : [
+        380,
+        340,
+        380,
+        560
+      ],
+      "frames" : 4,
+      "loop" : false,
+      "row" : 8
+    },
+    "idle" : {
+      "frameDurationsMs" : [
+        4200,
+        160,
+        3800,
+        1150,
+        3400,
+        1150
+      ],
+      "frames" : 6,
+      "loop" : true,
+      "row" : 0
+    },
+    "jumping" : {
+      "frameDurationsMs" : [
+        220,
+        130,
+        220,
+        300,
+        240,
+        6000
+      ],
+      "frames" : 6,
+      "loop" : false,
+      "row" : 3
+    },
+    "review" : {
+      "frameDurationsMs" : [
+        4600,
+        750,
+        4000,
+        1050
+      ],
+      "frames" : 4,
+      "loop" : true,
+      "row" : 6
+    },
+    "running" : {
+      "frameDurationsMs" : [
+        2600,
+        360,
+        360,
+        360,
+        5600,
+        900
+      ],
+      "frames" : 6,
+      "loop" : true,
+      "row" : 5
+    },
+    "running-left" : {
+      "frameDurationsMs" : [
+        145,
+        145,
+        145,
+        145
+      ],
+      "frames" : 4,
+      "loop" : true,
+      "row" : 2
+    },
+    "running-right" : {
+      "frameDurationsMs" : [
+        145,
+        145,
+        145,
+        145
+      ],
+      "frames" : 4,
+      "loop" : true,
+      "row" : 1
+    },
+    "waiting" : {
+      "frameDurationsMs" : [
+        4800,
+        1100,
+        3600,
+        1300
+      ],
+      "frames" : 4,
+      "loop" : true,
+      "row" : 4
+    },
+    "waving" : {
+      "frameDurationsMs" : [
+        220,
+        200,
+        200,
+        190,
+        280,
+        200
+      ],
+      "frames" : 6,
+      "loop" : false,
+      "row" : 7
+    }
+  },
+  "version" : 1
+}

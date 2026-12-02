@@ -1,0 +1,90 @@
+# MikoPet (orca-pets)
+
+MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）** 与 **M4（可选键盘节奏同步与辅助功能增强 L1 / L2）**。
+
+## 已完成里程碑
+
+### M1 · 自包含 9 状态资产与工程骨架
+
+- **自包含 9 状态资产**（`Assets/`）：
+  - `miko-spritesheet.png`（`3072×4608`，6 列 × 9 行，每帧 `512×512`）
+  - `miko-animations.json`（覆盖 `idle`、`running-right`、`running-left`、`jumping`、`waiting`、`running`、`review`、`waving`、`failed` 9 个标准状态）
+  - `miko-fox-animated.png`（参考动图）
+- **SwiftPM 与 `.app` 骨架**：
+  - `MikoPetCore`：动画清单 `Codable` 模型、9 状态强校验逻辑、`.app` Bundle / 开发期仓库目录资产解析器（零外部硬编码路径）。
+  - `Scripts/build_app.sh` / `Scripts/setup_local_signing.sh`：打包 `dist/MikoPet.app` 与可选本地代码签名辅助脚本。
+
+### M2 · 零权限核心桌宠（L0）
+
+- **透明无焦点悬浮窗**（`Sources/MikoPet/PetPanel.swift`）：无标题栏 `.nonactivatingPanel` 悬浮 `NSPanel`，点击/拖拽不抢夺 Orca 或其他应用的键盘焦点；`CALayer` 最近邻插值渲染、禁用帧切换隐式淡入淡出、无强制上下浮动；隐藏时暂停动画帧定时器，在全桌面常驻或 Orca 非前台时零轮询唤醒（仅 `Dock to Orca` 且 Orca 在前台时每 250ms 跟踪窗口几何变化）。
+- **9 态逐帧播放器**（`Sources/MikoPetCore/SpriteAnimator.swift`、`Sources/MikoPet/SpriteSheet.swift`）：启动时一次性校验并裁剪 9 态全部帧，严格按每帧独立 `frameDurationsMs` 调度下一帧，区分循环态与一次性动作态。
+- **完整鼠标交互与状态共存角标**（`Sources/MikoPetCore/PetStateController.swift`）：
+  - 单击挥手（`waving`）、双击跳跃（`jumping`，播完前 5 帧跳跃动作到达与 `idle[0]` 相同的 6 秒静立末帧时无缝回落基础态；完整 6 帧可通过 `Preview State -> jumping` 或持续悬停查看）、悬停反应（带冷却并在移出后平滑结束）、左键 4pt 阈值拖拽奔跑（`running-left` / `running-right` 方向迟滞防抖）、右键 / Control+点击上下文菜单。
+  - 当基础状态为 `waiting` / `failed` / `review` / `running` 且触发鼠标互动时，右上角自动显示轻量叠加角标（`?` / `!` / `★` / `⋯`），让互动反馈与重要状态同时可见。
+- **L0 零权限展示与 Orca 窗口吸附**（`Sources/MikoPetCore/WindowPlacement.swift`、`Sources/MikoPet/OrcaWindowTracker.swift`）：
+  - 默认 **全桌面常驻（`Always on Desktop`）**，支持多屏坐标夹紧、位置持久化与拔屏自动回收。
+  - 可在菜单栏或右键菜单切换 **仅 Orca 前台吸附（`Dock to Orca (Auto-Hide)`）**：仅使用 `NSWorkspace` 与 `CGWindowListCopyWindowInfo(.optionOnScreenOnly)`（零录屏/辅助功能/输入监控权限，绝不拉起未运行的 Orca），精准完成多屏 CoreGraphics→AppKit 坐标换算、吸附前台 Orca 窗口右下角，并在 Orca 非前台、最小化、关闭窗口或切 Space 时自动隐藏。
+- **菜单栏与右键菜单同步**：支持显示/隐藏、展示模式切换、位置重置、4 档尺寸缩放（96 / 128 / 192 / 256 pt）、9 态预览与退出。
+
+### M3 · Orca 代理状态联动
+
+- **严格白名单 CLI 解析与隐私隔离**（`Sources/MikoPetCore/OrcaAgentState.swift`）：
+  - 仅调用 `<orcaBin> worktree ps --environment local --json`（优先解析运行中 Orca 应用内 CLI，回退 `/Applications/Orca.app/Contents/Resources/bin/orca`；不传 `--since`，不依赖 `--worktree active/current`），子进程固定工作目录 `/`、清理全部 `ORCA_*` / `NODE_OPTIONS` / `NODE_REPL_EXTERNAL_MODULE` 环境变量、直接丢弃 `stderr` 并不记录原始输出载荷。
+  - 仅白名单解码 `worktreeId`、`isActive`、`isArchived`、`unread`、`status`、`sidebarStatus` 与顶层 `agents` 的状态/结果/时间戳字段，绝不解码或留存 `prompt`、`toolInput`、`lastAssistantMessage`、`conversationName`、`preview`、`comment` 等敏感内容。
+- **状态聚合、优先级与失败 7 秒边沿衰减**（`Sources/MikoPetCore/OrcaAgentState.swift`）：
+  - 忽略已归档工作区，按 `waiting > 边沿 failed > running > review > idle` 映射；支持独立识别顶层 `working` 与主代理 `done/failure` 并存、仅在同一非归档工作区同时满足 `unread` 与成功完成证据时触发 `review`，排除 `monitoring` 误报。
+  - 失败/中断按 `(worktreeId, paneKey)` 与稳定起始时间做边沿检测（忽略 `updatedAt` 抖动、禁止下标兜底），启动或暂停/锁屏/离线恢复后的首包仅建基线不误播历史失败；新失败通过独立定时器在 **7 秒**后自动回落，并支持单击/双击实时确认或在后续快照出现新工作时提前清除；支持截断分页（`truncated: true`）保基线与 `Live (Partial)` 状态提示。
+- **单飞节流轮询与零额外权限生命周期**（`Sources/MikoPetCore/OrcaPolling.swift`、`Sources/MikoPet/OrcaWindowTracker.swift`）：
+  - 严格单飞（并发度 ≤ 1）、并发限量读取 `stdout` 防止 64 KiB 管道死锁、超时/取消先 `SIGTERM` 宽限后 `SIGKILL` 回收、失败指数退避（上限 60 秒）与代次/PID 过滤。
+  - Orca 未运行、手动暂停、隐藏、手动预览、锁屏/系统休眠（独立闭锁）或 `Dock to Orca` 非前台/无可见窗口时完全停止轮询（绝不拉起 Orca）；前台 2.5 秒轮询、`Always on Desktop` 后台运行退避至 15 秒，且桌面模式完全不调用 `CGWindowListCopyWindowInfo`。
+- **菜单联动与实时/预览切换**（`Sources/MikoPet/MikoPetApp.swift`、`Sources/MikoPet/PetPreferences.swift`）：
+  - 菜单栏与右键菜单同步提供状态头（Live / Live (Partial) / Syncing / Paused / Orca Offline / Preview）、作用域切换（`All Workspaces` 默认 / `Focused Workspace Only`）、独立持久化 `Pause/Resume Orca Sync` 及 `Preview State -> Live (Auto from Orca)` 切回入口。
+
+### M4 · 可选键盘敲击节奏同步与辅助功能增强（L1 / L2）
+
+- **默认关闭、零调用 L0 守恒**（`Sources/MikoPetCore/EnhancementControllers.swift`、`Sources/MikoPet/PetPreferences.swift`）：
+  - L1（`Keyboard Rhythm Sync`）与 L2（`Enhanced Orca Tracking (AX)`）独立持久化且默认均关闭（`false`）。关闭状态下不执行任何权限 preflight、安全输入检查、事件监听或 `AXUIElement` / `AXObserver` 调用，未授权或运行期撤权时平稳降级回 L0。
+- **L1 · 可选键盘敲击节奏同步**（`Sources/MikoPetCore/TypingRhythmEngine.swift`、`Sources/MikoPet/KeyboardRhythmMonitor.swift`）：
+  - 仅在 Orca 为前台应用且面板可见、非隐藏、非预览、非锁屏、非休眠、非安全输入时挂载 `.listenOnly` `CGEventTap`（仅监听 `.keyDown`）；回调绝不读取字符、keycode、修饰键、autorepeat 或事件时间戳，仅转发无载荷敲击节拍。
+  - 按敲击节拍驱动 `running` 行（80ms 视觉节流、停手 350ms 进准备姿、停手 1800ms 恢复基础态及普通清单时钟、800ms 内 5 拍高频连打穿插专注姿态并重新武装）；优先级低于鼠标交互、复用右上角共存角标展示 `waiting` / `failed` / `review`，敲键盘不误消实时 `failed`。
+  - 通过主线程 `IsSecureEventInputEnabled()` 与轻量 1 秒观察自动容错密码框等安全输入并在退出安全输入后自动复挂；单会话超时至多恢复 1 次，异常停用时切离 Orca 仍保持 `Unavailable` 与菜单恢复入口。
+- **L2 · 可选辅助功能窗口增强**（`Sources/MikoPetCore/WindowPlacement.swift`、`Sources/MikoPet/OrcaAccessibilityTracker.swift`）：
+  - 仅在 `Dock to Orca` 且已授权、未锁屏/休眠、Orca 前台可见时启用；专用串行队列配合 0.15s 短超时查询 `AXFocusedWindow` / `AXMainWindow`（校验 `AXWindow`、`AXStandardWindow`、非最小化与合法尺寸，绝不读 `AXTitle`/`AXValue`/子树或写属性），并挂载单 PID `AXObserver` 加速选窗刷新（不触发额外 CLI 轮询）。
+  - 同轮单次拉取当前 Space 可见 CG 窗口候选，按四边 `<= 2pt` 容差唯一匹配后锁定 `windowID` 供拖动跟随；0 匹配或同矩形歧义平稳回退 L0 选窗并将状态标记为 `Active (Fallback to L0)`，拖拽中失目标不写入错位偏移。
+- **菜单授权引导、双语界面与签名说明**（`Sources/MikoPetCore/Localization.swift`、`Sources/MikoPet/MikoPetApp.swift`、`Sources/MikoPet/PrivacyPermissions.swift`）：
+  - 状态栏与右键菜单同步提供 `语言 / Language` 子菜单（默认`跟随系统`，支持随时切换`简体中文` / `English` 并持久化，即时生效无需重启），覆盖全部菜单项、状态头、尺寸档位、可选增强状态与引导文案。
+  - 状态栏与右键菜单同步提供 `Optional Features / 可选增强` 子菜单，显示实时状态并提供显式授权请求、一键打开系统设置（深链失败自动展示手动路径）及 Input Monitoring 重启生效说明。
+  - 若使用默认 ad-hoc 签名重编应用，CDHash 变化可能导致已授 L1/L2 权限失效；长期使用可选权限时建议先按 `Scripts/setup_local_signing.sh --help` 配置持久化本地签名证书，并在固定安装路径下构建。
+
+## 已确认的 v1 产品决策
+
+1. **代理状态默认作用域**：默认采用**全局全部工作区聚合**视图，同时在菜单中保留**仅当前聚焦工作区**切换选项（已在 M3 实装并持久化）。
+2. **键盘/鼠标事件与代理状态共存策略**：不强制二选一互斥；M2 建立的右上角轻量叠加角标机制已同时服务 M3 实时代理状态与 M4 键盘敲击节奏同步，让键鼠互动反馈与重要代理状态（如等待回复、新触发失败、待阅）同时可见。
+3. **默认展示模式**：默认**全桌面常驻**显示，同时在菜单中保留**仅 Orca 前台吸附并在非前台时自动隐藏**切换选项。
+
+## 常用命令
+
+```bash
+# 1. 重新合成 9 状态自包含资产（依赖原始外部资产路径，仅在更新素材时运行）
+swift Scripts/merge_miko_assets.swift
+
+# 2. 运行单元测试（校验资产、动画播放器、状态机、多屏吸附、Orca 白名单解析、单飞子进程轮询与 M4 键鼠/L1/L2 控制器）
+swift test
+
+# 3. 构建并打包 dist/MikoPet.app（默认 release；可传 --debug）
+bash Scripts/build_app.sh
+# 指定签名身份（可选）
+SIGN_IDENTITY="MikoPet Local Dev" bash Scripts/build_app.sh
+
+# 4. 启动应用（零权限直接运行）
+open dist/MikoPet.app
+
+# 5. （可选）查看或创建持久化本地代码签名证书说明（不会自动改动 Keychain）
+bash Scripts/setup_local_signing.sh --help
+```
+
+## 隐私红线
+
+- **L0 零隐私权限即可完整使用核心桌宠**：默认不启用任何辅助功能、输入监控或录屏权限（两项可选能力均默认关闭且零调用）；录屏权限全版本永不请求。
+- **绝不记录、持久化或缓存敏感对话与工具载荷**：永远不写入或缓存 `prompt`、`toolInput`、`lastAssistantMessage` 等内容；辅助功能增强绝不读取窗口标题、文本值或控件子树。
+- **可选键盘同步仅感知敲击节奏**：启用后仅通过 `.listenOnly` 事件监听感知按键触发节拍，绝不读取、记录或上报任何字符、keycode、修饰键或事件时间戳，并在安全输入（密码框等）期间自动静默停用。
