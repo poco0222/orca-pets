@@ -1,8 +1,18 @@
 # MikoPet (orca-pets)
 
-MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）**、**M4（可选键盘节奏同步与辅助功能增强 L1 / L2）** 与 **M5（方案 C 高清角色重塑与 18 态桌宠升级）**。
+MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）**、**M4（可选键盘节奏同步与辅助功能增强 L1 / L2）**、**M5（方案 C 高清角色重塑与 18 态桌宠升级）** 与 **M6（18 态全量 30 帧升级与分状态按需加载）**。
 
 ## 已完成里程碑
+
+### M6 · 18 态全量 30 帧升级与分状态按需加载
+
+- **18 态 × 30 帧高清透明分态资产**（`Assets/states/*.heic`、`Assets/miko-animations.json`、`Scripts/build_miko_30fps_assets.swift`）：
+  - 全部 18 个状态由 4–6 帧升级为 **每态 30 帧（共 540 帧）**：采用 B2 管线先绘制 15 张连贯加密关键帧，再经 macOS 原生 Apple Silicon `VideoToolbox`（`VTOpticalFlowConfiguration` + `VTFrameRateConversionConfiguration`）共享运动场双通道（RGB + Alpha 遮罩）与防重影护栏做小步长 `2×` 补帧。
+  - 清单升级至 schema `v3`（完整向后兼容 `v1` / `v2` 单表清单），按状态拆分存储为 `Assets/states/<state>.heic`（`2304×1920`，6×5 @ `384×384` 直通 RGBA8 透明 HEIC，18 态合计仅 `22 MB`），并移除旧版单张大图 `miko-spritesheet.png`；`miko-fox-animated.png` 同步更新为 30 帧透明 `idle` APNG。
+- **按需解码 LRU 缓存、30 FPS 无漂移帧时钟与语义解耦**（`Sources/MikoPetCore/AnimationManifest.swift`、`Sources/MikoPetCore/SpriteAnimator.swift`、`Sources/MikoPetCore/PetStateController.swift`、`Sources/MikoPet/SpriteSheet.swift`、`Sources/MikoPet/MikoPetApp.swift`、`Scripts/build_app.sh`）：
+  - `SpriteSheet` 改为启动仅解码 `idle`，按需解码其余状态并采用 4 态有界 LRU 缓存（峰值解码缓存上限约 `67.5 MiB`，较旧版 6 帧全表更省内存），启动后后台预热 `petted` / `waving` / `dragged` 避免首次互动卡顿。
+  - 引入单调截止点帧时钟 `FrameClock`，在 30 FPS（`34–44ms`）播放期消除定时器抖动漂移，并在唤醒/取消隐藏时夹紧陈旧延迟防止跳帧爆发，同时严格保持隐藏、锁屏、休眠、手动敲键和一次性动作停末帧时的零唤醒。
+  - 通过清单 `typingPoseFrames` 与 `landingHoldFrameIndex` 解耦 `TypingRhythmEngine` 固定帧索引和 `jumping` 落地停留帧判定，兼容 6 帧旧清单与 30 帧新清单；`build_app.sh` 升级为暂存组装并全态校验 v2 / v3 资产与严格验签。
 
 ### M5 · 方案 C 高清角色重塑与 18 态桌宠升级
 
@@ -78,10 +88,10 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 ## 常用命令
 
 ```bash
-# 1. 从 18 态原始分帧图重建高清透明精灵表、v2 清单与 APNG（仅在更新美术素材时运行）
-swift Scripts/build_miko_spritesheet.swift --source-dir <raw_sheets_dir>
+# 1. 从 18 态双页加密原画（<NN>_<state>_p1/p2）重建 30 帧透明分态资产、v3 清单与 30 帧 APNG（仅在更新美术素材时运行）
+swift Scripts/build_miko_30fps_assets.swift --source-dir <b2_raw_dir> --format heic
 
-# 2. 运行单元测试（校验 18 态资产、动画播放器、状态机、闲置陪伴引擎、多屏吸附、Orca 白名单解析、单飞子进程轮询与 M4 键鼠/L1/L2 控制器）
+# 2. 运行单元测试（校验 v1/v2/v3 清单、LRU 缓存、30fps 帧时钟、状态机、闲置陪伴引擎、多屏吸附、Orca 白名单解析、单飞子进程轮询与 M4 键鼠/L1/L2 控制器）
 swift test
 
 # 3. 构建并打包 dist/MikoPet.app（默认 release；可传 --debug）

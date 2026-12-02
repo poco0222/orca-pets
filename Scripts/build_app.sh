@@ -53,20 +53,6 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ASSETS_DIR="${REPO_ROOT}/Assets"
 DIST_DIR="${REPO_ROOT}/dist"
 APP_DIR="${DIST_DIR}/${APP_NAME}.app"
-CONTENTS_DIR="${APP_DIR}/Contents"
-MACOS_DIR="${CONTENTS_DIR}/MacOS"
-RESOURCES_DIR="${CONTENTS_DIR}/Resources"
-
-SPRITESHEET_SRC="${ASSETS_DIR}/miko-spritesheet.png"
-MANIFEST_SRC="${ASSETS_DIR}/miko-animations.json"
-
-for required_asset in "${SPRITESHEET_SRC}" "${MANIFEST_SRC}"; do
-    if [[ ! -f "${required_asset}" ]]; then
-        echo "Error: missing required asset '${required_asset}'." >&2
-        echo "Run 'swift Scripts/merge_miko_assets.swift' to generate repository assets first." >&2
-        exit 1
-    fi
-done
 
 echo "Building ${APP_NAME} (${BUILD_CONFIG})..."
 if [[ -n "${SWIFT_BUILD_SCRATCH_PATH:-}" ]]; then
@@ -84,14 +70,19 @@ if [[ ! -x "${BIN_PATH}" ]]; then
 fi
 
 echo "Assembling ${APP_DIR}..."
-rm -rf "${APP_DIR}"
+mkdir -p "${DIST_DIR}"
+STAGING_DIR="$(mktemp -d "${DIST_DIR}/.build.XXXXXX")"
+trap 'rm -rf "${STAGING_DIR}"' EXIT
+STAGED_APP="${STAGING_DIR}/${APP_NAME}.app"
+CONTENTS_DIR="${STAGED_APP}/Contents"
+MACOS_DIR="${CONTENTS_DIR}/MacOS"
+RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 cp "${BIN_PATH}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
-cp "${SPRITESHEET_SRC}" "${RESOURCES_DIR}/miko-spritesheet.png"
-cp "${MANIFEST_SRC}" "${RESOURCES_DIR}/miko-animations.json"
+"${BIN_PATH}" --package-assets "${ASSETS_DIR}" "${RESOURCES_DIR}"
 
 cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -135,12 +126,17 @@ fi
 
 if [[ -n "${RESOLVED_IDENTITY}" ]]; then
     echo "Signing ${APP_DIR} with identity '${RESOLVED_IDENTITY}'..."
-    codesign --force --deep --sign "${RESOLVED_IDENTITY}" "${APP_DIR}"
+    codesign --force --deep --sign "${RESOLVED_IDENTITY}" "${STAGED_APP}"
 else
     echo "Signing ${APP_DIR} ad-hoc ('-')..."
-    codesign --force --deep --sign - "${APP_DIR}"
+    codesign --force --deep --sign - "${STAGED_APP}"
     echo "Note: ad-hoc signing changes code identity on rebuild. Persistent L1/L2 macOS privacy permissions require a local signing cert (see 'Scripts/setup_local_signing.sh --help')."
 fi
 
-codesign --verify --deep --strict "${APP_DIR}"
+codesign --verify --deep --strict "${STAGED_APP}"
+if [[ -e "${APP_DIR}" ]]; then mv "${APP_DIR}" "${STAGING_DIR}/previous.app"; fi
+if ! mv "${STAGED_APP}" "${APP_DIR}"; then
+    if [[ -e "${STAGING_DIR}/previous.app" ]]; then mv "${STAGING_DIR}/previous.app" "${APP_DIR}"; fi
+    exit 1
+fi
 echo "Built and verified: ${APP_DIR}"

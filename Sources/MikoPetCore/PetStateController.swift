@@ -260,17 +260,14 @@ public struct PetStateController: Equatable, Sendable {
     /// Ends double-click cleanly when `jumping` reaches its long 6000ms idle landing hold frame.
     @discardableResult
     public mutating func handleFrameAdvanced(reachedFinalFrame: Bool, currentFrameDurationMs: Int? = nil) -> Bool {
-        guard reachedFinalFrame else { return false }
-        switch interaction {
-        case .doubleClicking:
-            if let durationMs = currentFrameDurationMs, durationMs >= 1000 {
-                interaction = nil
-                return true
-            }
-            return false
-        case .hovering, .clicking, .wakingStartled, .dragging, .none:
-            return false
-        }
+        handleFrameAdvanced(reachedLandingHold: reachedFinalFrame && (currentFrameDurationMs ?? 0) >= 1000)
+    }
+
+    @discardableResult
+    public mutating func handleFrameAdvanced(reachedLandingHold: Bool) -> Bool {
+        guard reachedLandingHold, case .doubleClicking = interaction else { return false }
+        interaction = nil
+        return true
     }
 
     /// Called when a non-looping animation completes its final frame duration.

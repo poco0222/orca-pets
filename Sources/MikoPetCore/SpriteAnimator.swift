@@ -71,3 +71,45 @@ public struct SpriteAnimator: Equatable, Sendable {
         }
     }
 }
+
+public struct FrameClock: Sendable {
+    public private(set) var nextDeadline: TimeInterval?
+
+    public init() {}
+
+    public mutating func reset() { nextDeadline = nil }
+
+    public mutating func schedule(now: TimeInterval, frameDurationMs: Int) -> (interval: TimeInterval, tolerance: TimeInterval) {
+        let duration = Double(frameDurationMs) / 1000
+        let previous = nextDeadline ?? now
+        let start = now - previous > max(0.15, duration * 2) ? now : previous
+        let deadline = start + duration
+        nextDeadline = deadline
+        return (max(0.004, deadline - now), min(0.005, duration * 0.1))
+    }
+}
+
+/// Ordered least- to most-recent. With four entries a linear lookup avoids a second index.
+public struct StateFrameCache<Frames> {
+    public let capacity: Int
+    private var entries: [(state: PetStateName, frames: Frames)] = []
+    public var count: Int { entries.count }
+
+    public init(capacity: Int = 4) { self.capacity = max(1, capacity) }
+
+    public func contains(_ state: PetStateName) -> Bool { entries.contains { $0.state == state } }
+
+    public mutating func frames(for state: PetStateName) -> Frames? {
+        if let last = entries.last, last.state == state { return last.frames }
+        guard let index = entries.firstIndex(where: { $0.state == state }) else { return nil }
+        let entry = entries.remove(at: index)
+        entries.append(entry)
+        return entry.frames
+    }
+
+    public mutating func insert(_ frames: Frames, for state: PetStateName) {
+        entries.removeAll { $0.state == state }
+        if entries.count == capacity { entries.removeFirst() }
+        entries.append((state, frames))
+    }
+}
