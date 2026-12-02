@@ -22,7 +22,7 @@ struct SpriteAnimatorTests {
         var animator = SpriteAnimator(manifest: manifest, initialState: .idle)
 
         let expectedDurations = try #require(manifest.state(for: .idle)?.frameDurationsMs)
-        #expect(expectedDurations.count == 6)
+        #expect(expectedDurations.count == (manifest.state(for: .idle)?.sheet == nil ? 6 : 30))
 
         for index in 0..<expectedDurations.count {
             #expect(animator.frameIndex == index)

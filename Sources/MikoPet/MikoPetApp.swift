@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var panel: PetPanel?
     private var petView: PetContentView?
+    private var frameClock = FrameClock()
     private var frameTimer: Timer?
     private var idleBehaviorTimer: Timer?
     private var strollTimer: Timer?
@@ -60,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let sheet = try SpriteSheet(assets: assets)
             spriteSheet = sheet
             animator = SpriteAnimator(manifest: assets.manifest, initialState: stateController.baseState)
+            sheet.prewarm(states: [.petted, .waving, .dragged])
             setupPetPanel()
             setupEnhancements()
             setupOrcaPolling()
@@ -416,6 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let changed = animator.setState(presentation.animation, resetIfSame: resetAnimationIfSame)
         self.animator = animator
 
+        if changed { stopFrameTimer() }
         renderCurrentFrame()
         if presentation.manualFrameIndex != nil {
             stopFrameTimer()
@@ -425,16 +428,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func renderCurrentFrame() {
-        guard let animator, let spriteSheet, let petView else { return }
+        guard isPanelVisible, let animator, let spriteSheet, let petView else { return }
         let presentation = stateController.presentation
-        let frameIndex = presentation.manualFrameIndex ?? animator.frameIndex
+        let frameIndex = presentation.manualFrameIndex.map(spriteSheet.manifest.resolvedTypingFrameIndex) ?? animator.frameIndex
         let frameImage = spriteSheet.frame(for: presentation.animation, index: frameIndex)
         petView.update(frameImage: frameImage, badge: presentation.badge)
     }
 
     private func scheduleNextFrameIfNeeded() {
-        stopFrameTimer()
-        guard isPanelVisible,
+        guard frameTimer == nil else { return }
+        guard isPanelVisible, !orcaTracker.isScreenLocked, !orcaTracker.isSystemAsleep,
               stateController.presentation.manualFrameIndex == nil,
               let animator,
               let durationMs = animator.currentFrameDurationMs
@@ -442,17 +445,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        let interval = max(0.016, Double(durationMs) / 1000.0)
-        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+        let timing = frameClock.schedule(now: monotonicNow(), frameDurationMs: durationMs)
+        let timer = Timer(timeInterval: timing.interval, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.advanceAnimationTick()
             }
         }
+        timer.tolerance = timing.tolerance
         RunLoop.main.add(timer, forMode: .common)
         frameTimer = timer
     }
 
     private func stopFrameTimer() {
+        frameClock.reset()
         frameTimer?.invalidate()
         frameTimer = nil
     }
@@ -472,8 +477,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch result {
         case .frameChanged:
             if stateController.handleFrameAdvanced(
-                reachedFinalFrame: animator.isOnLastFrame,
-                currentFrameDurationMs: animator.currentFrameDurationMs
+                reachedLandingHold: animator.manifest.isLandingHoldFrame(
+                    state: animator.state, frameIndex: animator.frameIndex, durationMs: animator.currentFrameDurationMs
+                )
             ) {
                 advanceTypingStateIfNeeded()
                 syncPresentation(resetAnimationIfSame: false)
@@ -484,6 +490,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             scheduleNextFrameIfNeeded()
 
         case .finished:
+            stopFrameTimer()
             let finishedOneShotIdle = (stateController.interaction == nil && stateController.idleActivity?.isOneShot == true)
             if stateController.handleAnimationFinished() {
                 if finishedOneShotIdle {
@@ -922,7 +929,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             screensHaveSeparateSpaces: orcaTracker.screensHaveSeparateSpaces
         )
 
-        if decision.isVisible, let targetFrame = decision.frame {
+        if !lockedOrAsleep, decision.isVisible, let targetFrame = decision.frame {
             if panel.frame != targetFrame {
                 panel.setFrame(targetFrame, display: true)
             }
@@ -965,6 +972,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.animator = animator
         }
         panel?.orderOut(nil)
+        petView?.update(frameImage: nil, badge: nil)
     }
 
     // MARK: - Menus
@@ -1478,6 +1486,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 @MainActor
 struct MikoPetApp {
     static func main() {
+        let args = CommandLine.arguments
+        let verify = args.count == 3 && args[1] == "--verify-assets"
+        let package = args.count == 4 && args[1] == "--package-assets"
+        if verify || package {
+            do {
+                let directory = URL(fileURLWithPath: package ? args[3] : args[2], isDirectory: true)
+                if package {
+                    let source = URL(fileURLWithPath: args[2], isDirectory: true)
+                    try AssetResolver.packageAssets(from: source, to: directory)
+                }
+                let assets = try AssetResolver.loadAssets(in: directory)
+                let sheet = try SpriteSheet(assets: assets)
+                for state in PetStateName.allCases { _ = try sheet.loadFrames(for: state) }
+                print("Verified manifest v\(assets.manifest.version) and \(assets.stateSheetURLs.count) states.")
+            } catch {
+                FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+                exit(1)
+            }
+            return
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
 

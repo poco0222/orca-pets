@@ -27,12 +27,31 @@ public enum PetStateName: String, CaseIterable, Codable, Hashable, Sendable {
 }
 
 public struct AnimationState: Codable, Equatable, Sendable {
-    public let row: Int
+    public let row: Int?
+    public let sheet: String?
+    public let columns: Int?
+    public let rows: Int?
+    public let frameWidth: Int?
+    public let frameHeight: Int?
+    public let typingPoseFrames: [Int]?
+    public let landingHoldFrameIndex: Int?
     public let frames: Int
     public let frameDurationsMs: [Int]
     public let loop: Bool
 
-    public init(row: Int, frames: Int, frameDurationsMs: [Int], loop: Bool) {
+    public init(
+        row: Int? = nil, sheet: String? = nil, columns: Int? = nil, rows: Int? = nil,
+        frameWidth: Int? = nil, frameHeight: Int? = nil,
+        frames: Int, frameDurationsMs: [Int], loop: Bool,
+        typingPoseFrames: [Int]? = nil, landingHoldFrameIndex: Int? = nil
+    ) {
+        self.sheet = sheet
+        self.columns = columns
+        self.rows = rows
+        self.frameWidth = frameWidth
+        self.frameHeight = frameHeight
+        self.typingPoseFrames = typingPoseFrames
+        self.landingHoldFrameIndex = landingHoldFrameIndex
         self.row = row
         self.frames = frames
         self.frameDurationsMs = frameDurationsMs
@@ -45,22 +64,22 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
     public static let requiredStateNames: [String] = PetStateName.allCases.map(\.rawValue)
 
     public let version: Int
-    public let spritesheet: String
+    public let spritesheet: String?
     public let renderingMode: SpriteRenderingMode?
     public let frameWidth: Int
     public let frameHeight: Int
-    public let columns: Int
-    public let rows: Int
+    public let columns: Int?
+    public let rows: Int?
     public let states: [String: AnimationState]
 
     public init(
         version: Int,
-        spritesheet: String,
+        spritesheet: String? = nil,
         renderingMode: SpriteRenderingMode? = nil,
         frameWidth: Int,
         frameHeight: Int,
-        columns: Int,
-        rows: Int,
+        columns: Int? = nil,
+        rows: Int? = nil,
         states: [String: AnimationState]
     ) {
         self.version = version
@@ -78,19 +97,50 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
     }
 
     public var expectedSheetWidth: Int {
-        columns * frameWidth
+        (columns ?? 0) * frameWidth
     }
 
     public var expectedSheetHeight: Int {
-        rows * frameHeight
+        (rows ?? 0) * frameHeight
     }
 
     public func state(for name: PetStateName) -> AnimationState? {
-        states[name.rawValue]
+        if let animation = states[name.rawValue] { return animation }
+        // The original nine-row v1 pack predates autonomous activities and drag/hover costumes.
+        guard version == 1 else { return nil }
+        let fallback: PetStateName = (name == .stretching || name == .startled) ? .waving : .idle
+        return states[fallback.rawValue]
+    }
+
+    public func resolvedFrameWidth(for state: PetStateName) -> Int {
+        states[state.rawValue]?.frameWidth ?? frameWidth
+    }
+
+    public func resolvedFrameHeight(for state: PetStateName) -> Int {
+        states[state.rawValue]?.frameHeight ?? frameHeight
+    }
+
+    public func resolvedTypingFrameIndex(forLegacyFrame legacyFrame: Int) -> Int {
+        guard let running = state(for: .running), running.frames > 0 else { return 0 }
+        if let poses = running.typingPoseFrames, poses.count == 5,
+           let slot = [0, 1, 2, 3, 5].firstIndex(of: legacyFrame) {
+            return poses[slot]
+        }
+        let last = running.frames - 1
+        if running.frames <= 6 || version < 3 { return min(max(legacyFrame, 0), last) }
+        let step = min(max(legacyFrame, 0), 5)
+        return (last / 5) * step + ((last % 5) * step + 2) / 5
+    }
+
+    public func isLandingHoldFrame(state: PetStateName, frameIndex: Int, durationMs: Int?) -> Bool {
+        guard state == .jumping, let jumping = self.state(for: state) else { return false }
+        if let hold = jumping.landingHoldFrameIndex { return frameIndex == hold }
+        return frameIndex == jumping.frames - 1 && (durationMs ?? 0) >= 1000
     }
 
     public enum ValidationError: Error, Equatable, LocalizedError, Sendable {
         case invalidVersion(Int)
+        case invalidLayout(String)
         case emptySpritesheetName
         case nonPositiveDimensions(frameWidth: Int, frameHeight: Int, columns: Int, rows: Int)
         case missingRequiredStates([String])
@@ -104,6 +154,7 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
             switch self {
             case let .invalidVersion(version):
                 return "Manifest version must be positive (got \(version))."
+            case let .invalidLayout(message): return message
             case .emptySpritesheetName:
                 return "Manifest spritesheet filename must not be empty."
             case let .nonPositiveDimensions(frameWidth, frameHeight, columns, rows):
@@ -129,52 +180,64 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
             throw ValidationError.invalidVersion(version)
         }
 
-        guard !spritesheet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw ValidationError.emptySpritesheetName
+        let usesSharedSheet = version < 3 || states.values.contains { $0.sheet == nil }
+        if usesSharedSheet && spritesheet == nil { throw ValidationError.emptySpritesheetName }
+        if let spritesheet { try Self.validateSheetPath(spritesheet) }
+        guard frameWidth > 0, frameHeight > 0,
+              (columns ?? (usesSharedSheet ? 0 : 1)) > 0, (rows ?? (usesSharedSheet ? 0 : 1)) > 0,
+              !frameWidth.multipliedReportingOverflow(by: columns ?? 1).overflow,
+              !frameHeight.multipliedReportingOverflow(by: rows ?? 1).overflow else {
+            throw ValidationError.nonPositiveDimensions(frameWidth: frameWidth, frameHeight: frameHeight,
+                                                        columns: columns ?? 0, rows: rows ?? 0)
         }
 
-        guard frameWidth > 0, frameHeight > 0, columns > 0, rows > 0 else {
-            throw ValidationError.nonPositiveDimensions(
-                frameWidth: frameWidth,
-                frameHeight: frameHeight,
-                columns: columns,
-                rows: rows
-            )
-        }
-
-        let missing = Self.requiredStateNames.filter { states[$0] == nil }
+        let required = version == 1 ? Array(Self.requiredStateNames.prefix(9)) : Self.requiredStateNames
+        let missing = required.filter { states[$0] == nil }
         if !missing.isEmpty {
             throw ValidationError.missingRequiredStates(missing)
         }
 
         var rowOwners: [Int: String] = [:]
-        let validRowRange = 0..<rows
+        let validRowRange = 0..<(rows ?? 0)
 
         for stateName in states.keys.sorted() {
             guard let state = states[stateName] else { continue }
 
-            guard validRowRange.contains(state.row) else {
-                throw ValidationError.rowOutOfBounds(
-                    state: stateName,
-                    row: state.row,
-                    validRange: validRowRange
-                )
+            let width = state.frameWidth ?? frameWidth
+            let height = state.frameHeight ?? frameHeight
+            let capacity: Int
+            if let path = state.sheet {
+                try Self.validateSheetPath(path)
+                guard version >= 3, let cols = state.columns, let rows = state.rows,
+                      width > 0, height > 0, cols > 0, rows > 0,
+                      !cols.multipliedReportingOverflow(by: rows).overflow,
+                      !cols.multipliedReportingOverflow(by: width).overflow,
+                      !rows.multipliedReportingOverflow(by: height).overflow else {
+                    throw ValidationError.invalidLayout("Invalid per-state grid for '\(stateName)'.")
+                }
+                capacity = cols * rows
+            } else {
+                let row = state.row ?? -1
+                guard validRowRange.contains(row) else {
+                    throw ValidationError.rowOutOfBounds(state: stateName, row: row, validRange: validRowRange)
+                }
+                if let owner = rowOwners.updateValue(stateName, forKey: row) {
+                    throw ValidationError.duplicateRow(row: row, states: [owner, stateName])
+                }
+                guard width > 0, height > 0, width <= frameWidth, height <= frameHeight else {
+                    throw ValidationError.invalidLayout("Invalid shared-sheet frame dimensions for '\(stateName)'.")
+                }
+                capacity = columns ?? 0
             }
-
-            if let existingOwner = rowOwners[state.row] {
-                throw ValidationError.duplicateRow(
-                    row: state.row,
-                    states: [existingOwner, stateName]
-                )
+            guard state.frames > 0, state.frames <= capacity else {
+                throw ValidationError.invalidFrameCount(state: stateName, frames: state.frames, maxColumns: capacity)
             }
-            rowOwners[state.row] = stateName
-
-            guard (1...columns).contains(state.frames) else {
-                throw ValidationError.invalidFrameCount(
-                    state: stateName,
-                    frames: state.frames,
-                    maxColumns: columns
-                )
+            if let poses = state.typingPoseFrames,
+               poses.count != 5 || !poses.allSatisfy((0..<state.frames).contains) {
+                throw ValidationError.invalidLayout("Invalid typingPoseFrames for '\(stateName)'.")
+            }
+            if let hold = state.landingHoldFrameIndex, !(1..<state.frames).contains(hold) {
+                throw ValidationError.invalidLayout("landingHoldFrameIndex for '\(stateName)' must be in 1..<\(state.frames) (got \(hold)).")
             }
 
             guard state.frameDurationsMs.count == state.frames else {
@@ -192,6 +255,16 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
                     durationMs: durationMs
                 )
             }
+        }
+    }
+
+    private static func validateSheetPath(_ path: String) throws {
+        guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ValidationError.emptySpritesheetName
+        }
+        guard !path.hasPrefix("/"), !path.hasPrefix("~"), !path.contains("\\"),
+              !path.contains("\0"), !path.split(separator: "/").contains("..") else {
+            throw ValidationError.invalidLayout("Unsafe sheet path '\(path)'.")
         }
     }
 
@@ -216,12 +289,15 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
 
 public enum AssetResolverError: Error, Equatable, LocalizedError, Sendable {
     case assetDirectoryNotFound(manifestFilename: String)
+    case invalidManifestFile(expectedURL: URL)
     case missingSpritesheet(expectedURL: URL)
 
     public var errorDescription: String? {
         switch self {
         case let .assetDirectoryNotFound(manifestFilename):
             return "Could not locate asset directory containing '\(manifestFilename)'."
+        case let .invalidManifestFile(expectedURL):
+            return "Expected a regular animation manifest inside the asset directory at '\(expectedURL.path)'."
         case let .missingSpritesheet(expectedURL):
             return "Spritesheet file not found at '\(expectedURL.path)'."
         }
@@ -231,18 +307,21 @@ public enum AssetResolverError: Error, Equatable, LocalizedError, Sendable {
 public struct ResolvedAssets: Equatable, Sendable {
     public let directory: URL
     public let manifestURL: URL
-    public let spritesheetURL: URL
+    public let spritesheetURL: URL?
+    public let stateSheetURLs: [PetStateName: URL]
     public let manifest: AnimationManifest
 
     public init(
         directory: URL,
         manifestURL: URL,
-        spritesheetURL: URL,
+        spritesheetURL: URL? = nil,
+        stateSheetURLs: [PetStateName: URL] = [:],
         manifest: AnimationManifest
     ) {
         self.directory = directory
         self.manifestURL = manifestURL
         self.spritesheetURL = spritesheetURL
+        self.stateSheetURLs = stateSheetURLs
         self.manifest = manifest
     }
 }
@@ -315,20 +394,58 @@ public enum AssetResolver {
             throw AssetResolverError.assetDirectoryNotFound(manifestFilename: manifestFilename)
         }
 
-        let manifestURL = directory.appendingPathComponent(manifestFilename)
-        let manifest = try AnimationManifest.load(from: manifestURL)
+        return try loadAssets(in: directory, manifestFilename: manifestFilename)
+    }
 
-        let spritesheetURL = directory.appendingPathComponent(manifest.spritesheet)
-        guard fileManager.fileExists(atPath: spritesheetURL.path) else {
-            throw AssetResolverError.missingSpritesheet(expectedURL: spritesheetURL)
+    public static func loadAssets(in directory: URL, manifestFilename: String = AnimationManifest.defaultFilename) throws -> ResolvedAssets {
+        try resolveAssets(in: directory, manifestFilename: manifestFilename).assets
+    }
+
+    public static func packageAssets(from source: URL, to destination: URL) throws {
+        let (_, files) = try resolveAssets(in: source, manifestFilename: AnimationManifest.defaultFilename)
+        let fm = FileManager.default
+        for (path, url) in files {
+            let target = destination.appendingPathComponent(path)
+            if fm.fileExists(atPath: target.path), fm.contentsEqual(atPath: url.path, andPath: target.path) { continue }
+            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.copyItem(at: url, to: target)
+        }
+    }
+
+    private static func resolveAssets(in directory: URL, manifestFilename: String) throws -> (assets: ResolvedAssets, files: [String: URL]) {
+        let root = directory.resolvingSymlinksInPath().standardizedFileURL
+        var files: [String: URL] = [:]
+        func resolve(_ path: String) throws -> URL {
+            if let existing = files[path] { return existing }
+            let candidate = root.appendingPathComponent(path)
+            let url = candidate.resolvingSymlinksInPath().standardizedFileURL
+            guard url.pathComponents.starts(with: root.pathComponents),
+                  url.pathComponents.count > root.pathComponents.count,
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                if path == manifestFilename { throw AssetResolverError.invalidManifestFile(expectedURL: candidate) }
+                throw AssetResolverError.missingSpritesheet(expectedURL: candidate)
+            }
+            files[path] = url
+            return url
+        }
+        let manifestURL = try resolve(manifestFilename)
+        let manifest = try AnimationManifest.load(from: manifestURL)
+        let sharedURL = manifest.states.values.contains { $0.sheet == nil }
+            ? try manifest.spritesheet.map(resolve) : nil
+        var urls: [PetStateName: URL] = [:]
+        for (name, state) in manifest.states {
+            let url = try state.sheet.map(resolve) ?? sharedURL
+            if let stateName = PetStateName(rawValue: name) { urls[stateName] = url }
         }
 
-        return ResolvedAssets(
+        let assets = ResolvedAssets(
             directory: directory,
             manifestURL: manifestURL,
-            spritesheetURL: spritesheetURL,
+            spritesheetURL: sharedURL,
+            stateSheetURLs: urls,
             manifest: manifest
         )
+        return (assets, files)
     }
 
     private static func containsManifest(

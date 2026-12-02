@@ -21,15 +21,14 @@ struct AnimationManifestTests {
         let manifestURL = repoAssetsDirectory.appendingPathComponent(AnimationManifest.defaultFilename)
         let manifest = try AnimationManifest.load(from: manifestURL)
 
-        #expect(manifest.version == 2)
-        #expect(manifest.spritesheet == "miko-spritesheet.png")
+        #expect([2, 3].contains(manifest.version))
         #expect(manifest.effectiveRenderingMode == .smooth)
-        #expect(manifest.frameWidth == 512)
-        #expect(manifest.frameHeight == 512)
-        #expect(manifest.columns == 6)
-        #expect(manifest.rows == 18)
-        #expect(manifest.expectedSheetWidth == 3072)
-        #expect(manifest.expectedSheetHeight == 9216)
+        if manifest.version == 2 {
+            #expect(manifest.spritesheet == "miko-spritesheet.png")
+            #expect(manifest.frameWidth == 512 && manifest.frameHeight == 512)
+            #expect(manifest.columns == 6 && manifest.rows == 18)
+            #expect(manifest.expectedSheetWidth == 3072 && manifest.expectedSheetHeight == 9216)
+        }
 
         for stateName in AnimationManifest.requiredStateNames {
             #expect(manifest.states[stateName] != nil, "Expected required state '\(stateName)'")
@@ -38,35 +37,25 @@ struct AnimationManifestTests {
         try manifest.validate()
     }
 
-    @Test("Loads Assets/miko-spritesheet.png via ImageIO and verifies exact 3072x9216 pixel dimensions")
+    @Test("Bundled sprite images decode at their declared dimensions")
     func repoSpritesheetPixelDimensionsMatchManifest() throws {
         let assets = try AssetResolver.loadAssets(overrideDirectory: repoAssetsDirectory)
         let manifest = assets.manifest
-
-        let imageSource = try #require(
-            CGImageSourceCreateWithURL(assets.spritesheetURL as CFURL, nil),
-            "Failed to open spritesheet via CGImageSource at \(assets.spritesheetURL.path)"
-        )
-
-        let properties = try #require(
-            CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
-            "Failed to read image properties from \(assets.spritesheetURL.path)"
-        )
-
-        let pixelWidth = try #require(properties[kCGImagePropertyPixelWidth] as? Int)
-        let pixelHeight = try #require(properties[kCGImagePropertyPixelHeight] as? Int)
-
-        #expect(pixelWidth == manifest.expectedSheetWidth)
-        #expect(pixelHeight == manifest.expectedSheetHeight)
-        #expect(pixelWidth == 3072)
-        #expect(pixelHeight == 9216)
-
-        let cgImage = try #require(
-            CGImageSourceCreateImageAtIndex(imageSource, 0, nil),
-            "Expected spritesheet PNG to decode into a CGImage"
-        )
-        #expect(cgImage.width == 3072)
-        #expect(cgImage.height == 9216)
+        var checked: Set<URL> = []
+        for name in PetStateName.allCases {
+            let url = try #require(assets.stateSheetURLs[name])
+            guard checked.insert(url).inserted else { continue }
+            let state = try #require(manifest.state(for: name))
+            let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            if state.sheet == nil {
+                #expect(image.width == manifest.expectedSheetWidth)
+                #expect(image.height == manifest.expectedSheetHeight)
+            } else {
+                #expect(image.width == (state.columns ?? 0) * manifest.resolvedFrameWidth(for: name))
+                #expect(image.height == (state.rows ?? 0) * manifest.resolvedFrameHeight(for: name))
+            }
+        }
     }
 
     @Test("effectiveRenderingMode defaults to pixelated for v1 and smooth for v2 when omitted")
