@@ -1,6 +1,26 @@
 // swift-tools-version: 6.0
 
+import Foundation
 import PackageDescription
+
+let cltTestingPluginPath = "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing"
+let activeToolchainIsCLT: Bool = {
+    let env = ProcessInfo.processInfo.environment
+    if let developerDir = env["DEVELOPER_DIR"], !developerDir.isEmpty {
+        return developerDir == "/Library/Developer/CommandLineTools"
+            || developerDir.hasPrefix("/Library/Developer/CommandLineTools/")
+    }
+    if let sdkRoot = env["SDKROOT"], !sdkRoot.isEmpty {
+        return sdkRoot.hasPrefix("/Library/Developer/CommandLineTools/")
+    }
+    return false
+}()
+
+// Work around Swift 6.4 CLT swiftbuild intermittently omitting TestingMacros plugin path.
+let testSwiftSettings: [SwiftSetting] =
+    activeToolchainIsCLT && FileManager.default.fileExists(atPath: cltTestingPluginPath)
+    ? [.unsafeFlags(["-plugin-path", cltTestingPluginPath])]
+    : []
 
 let package = Package(
     name: "MikoPet",
@@ -31,13 +51,7 @@ let package = Package(
             name: "MikoPetTests",
             dependencies: ["MikoPetCore"],
             path: "Tests/MikoPetTests",
-            swiftSettings: [
-                // Work around Swift 6.4 CLT swiftbuild intermittently omitting TestingMacros plugin path.
-                .unsafeFlags([
-                    "-plugin-path",
-                    "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing",
-                ]),
-            ]
+            swiftSettings: testSwiftSettings
         ),
     ]
 )
