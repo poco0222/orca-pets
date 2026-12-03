@@ -140,14 +140,14 @@ def export(directory, click_frame=None):
             label = '待机'
         elif ms < asleep:
             i = cell[1]
-            label = ('屈膝坐下' if i < 7 else '伸手迎尾巴' if i < 11 else
+            label = ('屈膝伸手' if i < 8 else '掌心接住' if i < 11 else
                      '把尾巴拢进怀里' if i < 17 else '脸颊靠稳，闭眼')
         elif ms < click:
             label = f'熟睡 · 第 {int((ms-asleep)//breath)+1} 轮呼吸'
         elif ms < restored:
             i = cell[1]
             label = ('单击惊醒' if i < 4 else '抬头松手' if i < 9 else
-                     '尾巴回落' if i < 14 else '撑起身体' if i < 23 else '安定下来')
+                     '手掌落膝' if i < 14 else '扶膝承重' if i < 18 else '起身' if i < 23 else '安定下来')
         else:
             label = '回到待机'
         panel(canvas, cell, 110, '抱尾入睡与惊醒', label)
