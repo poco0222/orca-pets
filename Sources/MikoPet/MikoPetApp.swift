@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var agentTracker = OrcaAgentStateTracker(scope: .allWorkspaces)
     private var syncStatus: OrcaSyncStatus = .orcaOffline
     private var previewStateOverride: PetStateName?
+    private var previewFailureID: SpriteAnimator.FailurePlaybackID?
     private var lastAppliedFailureAlertID: UInt64?
     private var assetErrorDescription: String?
 
@@ -417,7 +418,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func syncPresentation(resetAnimationIfSame: Bool) {
         guard var animator else { return }
         let presentation = stateController.presentation
-        let changed = animator.setState(presentation.animation, resetIfSame: resetAnimationIfSame)
+        let changed = animator.setState(
+            presentation.animation, resetIfSame: resetAnimationIfSame, baseState: stateController.baseState,
+            failureAlertID: previewStateOverride == nil
+                ? agentTracker.activeFailureAlert.map { .live($0.id) } : previewFailureID
+        )
         let poseChanged = animator.setTypingPose(presentation.manualFrameIndex)
         self.animator = animator
 
@@ -1460,6 +1465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         previewStateOverride = state
+        previewFailureID = state == .failed ? .preview(UUID()) : nil
         stopFailureDecayTimer()
         stopIdleBehaviorTimer()
         stopStrollTimer(persistOrigin: false)

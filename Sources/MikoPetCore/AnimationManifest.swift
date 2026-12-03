@@ -36,6 +36,8 @@ public struct AnimationState: Codable, Equatable, Sendable {
     public let typingPoseFrames: [Int]?
     public let typingRecoilFrames: [Int]?
     public let workEntryStartFrame: Int?
+    public let loopStartFrame: Int?
+    public let holdsPreviousWorkFrame: Bool?
     public let idleBlinkStartFrame: Int?
     public let landingHoldFrameIndex: Int?
     public let frames: Int
@@ -47,7 +49,8 @@ public struct AnimationState: Codable, Equatable, Sendable {
         frameWidth: Int? = nil, frameHeight: Int? = nil,
         frames: Int, frameDurationsMs: [Int], loop: Bool,
         typingPoseFrames: [Int]? = nil, landingHoldFrameIndex: Int? = nil,
-        typingRecoilFrames: [Int]? = nil, workEntryStartFrame: Int? = nil, idleBlinkStartFrame: Int? = nil
+        typingRecoilFrames: [Int]? = nil, workEntryStartFrame: Int? = nil, idleBlinkStartFrame: Int? = nil,
+        loopStartFrame: Int? = nil, holdsPreviousWorkFrame: Bool? = nil
     ) {
         self.sheet = sheet
         self.columns = columns
@@ -57,6 +60,8 @@ public struct AnimationState: Codable, Equatable, Sendable {
         self.typingPoseFrames = typingPoseFrames
         self.typingRecoilFrames = typingRecoilFrames
         self.workEntryStartFrame = workEntryStartFrame
+        self.loopStartFrame = loopStartFrame
+        self.holdsPreviousWorkFrame = holdsPreviousWorkFrame
         self.idleBlinkStartFrame = idleBlinkStartFrame
         self.landingHoldFrameIndex = landingHoldFrameIndex
         self.row = row
@@ -256,6 +261,10 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
                stateName != "running" || state.typingPoseFrames == nil || recoil.count != 5 ||
                !recoil.allSatisfy((0..<(state.workEntryStartFrame ?? state.frames)).contains) {
                 throw ValidationError.invalidLayout("Invalid typing recoil frames for '\(stateName)'.")
+            }
+            if let start = state.loopStartFrame,
+               !state.loop || !(0..<(state.workEntryStartFrame ?? state.frames)).contains(start) {
+                throw ValidationError.invalidLayout("Invalid loop start for '\(stateName)'.")
             }
             if let start = state.idleBlinkStartFrame,
                stateName != "idle" || !state.loop || !(1..<state.frames).contains(start) {

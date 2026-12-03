@@ -41,7 +41,7 @@ struct SpriteAnimatorTests {
     func nonLoopingStatesFinishAndHoldLastFrame() throws {
         let manifest = try loadRepoManifest()
 
-        for stateName in [PetStateName.jumping, .waving, .failed, .startled, .stretching] {
+        for stateName in [PetStateName.jumping, .waving, .review, .failed, .startled, .stretching] {
             var animator = SpriteAnimator(manifest: manifest, initialState: stateName)
             let state = try #require(manifest.state(for: stateName))
             #expect(!state.loop)
@@ -87,6 +87,69 @@ struct SpriteAnimatorTests {
             #expect(animator.frameIndex == 0)
             #expect(animator.currentFrameDurationMs == expected.frameDurationsMs.first)
         }
+    }
+
+    @Test("Work statuses keep the visible contact or recoil for the receiving clip's first beat")
+    func handoffFromWork() throws {
+        let manifest = try loadRepoManifest()
+        for state in [PetStateName.waiting, .review, .failed] {
+            for recoil in [false, true] {
+                var animator = SpriteAnimator(manifest: manifest, initialState: .running)
+                animator.setTypingPose(1)
+                if recoil { animator.advanceFrame() }
+                let outgoing = animator.displayedFrameIndex
+                animator.setState(state)
+                #expect(animator.displayedState == .running && animator.displayedFrameIndex == outgoing)
+                #expect(animator.currentFrameDurationMs == manifest.state(for: state)?.frameDurationsMs.first)
+                #expect(animator.advanceFrame() == .frameChanged(1))
+                #expect(animator.displayedState == state && animator.displayedFrameIndex == 1)
+            }
+        }
+    }
+
+    @Test("Waiting looks up once and repeats only its seated pause and blink")
+    func waitingSkipsEntranceOnWrap() throws {
+        var animator = SpriteAnimator(manifest: try loadRepoManifest(), initialState: .waiting)
+        for i in 1..<30 { #expect(animator.advanceFrame() == .frameChanged(i)) }
+        for _ in 0..<3 {
+            for i in 15..<30 { #expect(animator.advanceFrame() == .frameChanged(i)) }
+        }
+    }
+
+    @Test("A hover over unread work or waiting input preserves its quiet pose until the base changes")
+    func persistentStatusCanBeCovered() throws {
+        for state in [PetStateName.waiting, .review] {
+            var animator = SpriteAnimator(manifest: try loadRepoManifest(), initialState: state)
+            for _ in 0..<29 { animator.advanceFrame() }
+            animator.setState(.petted, baseState: state)
+            animator.setState(state, baseState: state)
+            #expect(animator.frameIndex == 29)
+            animator.setState(.petted, baseState: state)
+            animator.setState(.petted, baseState: .idle)
+            animator.setState(state, baseState: state)
+            #expect(animator.frameIndex == 0)
+        }
+    }
+
+    @Test("A covered failure resumes once per event, even when waiting takes priority")
+    func failurePlaybackIdentity() throws {
+        var animator = SpriteAnimator(manifest: try loadRepoManifest())
+        for id in [SpriteAnimator.FailurePlaybackID.live(1), .preview(UUID())] {
+            animator.setState(.failed, failureAlertID: id)
+            #expect(animator.frameIndex == 0)
+            for _ in 0..<8 { animator.advanceFrame() }
+            animator.setState(.waiting)
+            animator.setState(.failed, resetIfSame: true, failureAlertID: id)
+            #expect(animator.frameIndex == 8)
+            #expect(!animator.setState(.failed, failureAlertID: id))
+            for _ in 8..<30 { animator.advanceFrame() }
+            animator.setState(.petted)
+            animator.setState(.failed, failureAlertID: id)
+            #expect(animator.isFinished && animator.displayedFrameIndex == 29)
+            #expect(animator.currentFrameDurationMs == nil)
+        }
+        #expect(animator.setState(.failed, failureAlertID: .live(2)))
+        #expect(animator.frameIndex == 0 && !animator.isFinished)
     }
 
     @Test("The first tap sits down, shows the requested contact, recoils, waits, then stands")

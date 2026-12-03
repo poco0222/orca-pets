@@ -9,14 +9,28 @@ public struct SpriteAnimator: Equatable, Sendable {
     // The seated entry occupies the tail of the running sheet. Walk it backwards to stand.
     private enum WorkTransition: Equatable, Sendable { case sittingDown, standingUp }
     private var workTransition: WorkTransition?
+    // During the receiving clip's first beat the hands stay on the key actually shown.
+    private var heldWorkFrame: Int?
+    public enum FailurePlaybackID: Equatable, Sendable {
+        case live(UInt64)
+        case preview(UUID)
+    }
+    private var failureAlertID: FailurePlaybackID?
+    private struct PlaybackPosition: Equatable, Sendable {
+        let frame: Int
+        let heldWorkFrame: Int?
+        let finished: Bool
+    }
+    private var coveredStatuses: [PetStateName: PlaybackPosition] = [:]
     private var typingPose: Int?
     private var showingRecoil = false
     private var breathsUntilBlink = 1
     private var blinkIntervalIndex = 0
 
-    public var displayedState: PetStateName { workTransition == nil ? state : .running }
+    public var displayedState: PetStateName { workTransition == nil && heldWorkFrame == nil ? state : .running }
 
     public var displayedFrameIndex: Int {
+        if let heldWorkFrame { return heldWorkFrame }
         if workTransition == nil, let typingPose {
             return manifest.resolvedTypingFrameIndex(forLegacyFrame: typingPose, recoil: showingRecoil)
         }
@@ -31,7 +45,7 @@ public struct SpriteAnimator: Equatable, Sendable {
     }
 
     public var currentAnimation: AnimationState {
-        if let anim = manifest.state(for: displayedState) {
+        if let anim = manifest.state(for: workTransition == nil ? state : .running) {
             return anim
         }
         return AnimationState(row: 0, frames: 1, frameDurationsMs: [1000], loop: true)
@@ -45,27 +59,53 @@ public struct SpriteAnimator: Equatable, Sendable {
            showingRecoil || displayedFrameIndex == manifest.resolvedTypingFrameIndex(forLegacyFrame: typingPose, recoil: true) {
             return nil
         }
-        return anim.frameDurationsMs.indices.contains(displayedFrameIndex) ? anim.frameDurationsMs[displayedFrameIndex] : nil
+        let timingIndex = heldWorkFrame == nil ? displayedFrameIndex : frameIndex
+        return anim.frameDurationsMs.indices.contains(timingIndex) ? anim.frameDurationsMs[timingIndex] : nil
     }
 
     public var isOnLastFrame: Bool {
         frameIndex >= max(0, currentAnimation.frames - 1)
     }
 
-    /// Switches to `newState`. When `resetIfSame` is `false` and `newState == state`, preserves current frame.
+    /// Preserve a work cue when typing or pointer interaction covers its base state.
     @discardableResult
-    public mutating func setState(_ newState: PetStateName, resetIfSame: Bool = false) -> Bool {
-        if newState == state && !resetIfSame {
-            return false
-        }
+    public mutating func setState(
+        _ newState: PetStateName, resetIfSame: Bool = false,
+        baseState: PetStateName? = nil, failureAlertID newAlertID: FailurePlaybackID? = nil
+    ) -> Bool {
+        let base = baseState ?? newState
+        if base != .waiting { coveredStatuses[.waiting] = nil }
+        if base != .review { coveredStatuses[.review] = nil }
+        let newFailure = newState == .failed && newAlertID != failureAlertID
+        let sameFailure = newState == .failed && newAlertID != nil && !newFailure
+        if newState == state && !newFailure && (!resetIfSame || sameFailure) { return false }
+
         let oldState = state
         let previousTransition = workTransition
         let previousIndex = frameIndex
+        if newState != oldState &&
+            ((oldState == .failed && failureAlertID != nil) ||
+             (oldState == base && (base == .waiting || base == .review))) {
+            coveredStatuses[oldState] = PlaybackPosition(frame: frameIndex, heldWorkFrame: heldWorkFrame, finished: isFinished)
+        }
+        if newState == .failed {
+            if !sameFailure { coveredStatuses[.failed] = nil }
+            failureAlertID = newAlertID
+        }
+        let outgoingFrame = displayedFrameIndex
+        heldWorkFrame = oldState == .running && previousTransition == nil &&
+            manifest.state(for: newState)?.holdsPreviousWorkFrame == true ? outgoingFrame : nil
         state = newState
         workTransition = nil
         typingPose = nil
         showingRecoil = false
         frameIndex = 0
+        if let saved = coveredStatuses.removeValue(forKey: newState), !resetIfSame || sameFailure {
+            frameIndex = saved.frame
+            heldWorkFrame = saved.heldWorkFrame
+            isFinished = saved.finished
+            return true
+        }
         if let running = manifest.state(for: .running), let start = running.workEntryStartFrame {
             if oldState == .idle && newState == .running {
                 workTransition = .sittingDown
@@ -102,6 +142,7 @@ public struct SpriteAnimator: Equatable, Sendable {
     public mutating func advanceFrame() -> StepResult {
         guard !isFinished else { return .unchanged }
         let anim = currentAnimation
+        heldWorkFrame = nil
         if let direction = workTransition, let start = anim.workEntryStartFrame {
             let next = frameIndex + (direction == .sittingDown ? 1 : -1)
             if (start..<anim.frames).contains(next) {
@@ -135,8 +176,8 @@ public struct SpriteAnimator: Equatable, Sendable {
         }
 
         if anim.loop {
-            frameIndex = 0
-            return .frameChanged(0)
+            frameIndex = anim.loopStartFrame ?? 0
+            return .frameChanged(frameIndex)
         } else {
             isFinished = true
             return .finished
