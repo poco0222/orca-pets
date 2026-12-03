@@ -46,6 +46,21 @@ def sleep_track(states, click_frame):
     return Track(spans), lead, click, click + wake_ms
 
 
+def seated_activity(states, name, active_ms, total_ms):
+    spans = run_clip(states, name, active_ms)
+    clip = states[name]
+    start = clip['loopStartFrame']
+    outgoing = spans[-1][1]
+    if name == 'drinking' and start < outgoing < clip['frames'] - 1:
+        for frame in range(outgoing + 1, clip['frames']):
+            spans.append((name, frame, clip['frameDurationsMs'][frame]))
+    for frame in range(min(outgoing - 1, start - 1), 0, -1):
+        spans.append((name, frame, clip['frameDurationsMs'][frame]))
+    release_end = sum(ms for _, _, ms in spans)
+    spans.extend(run_clip(states, 'idle', total_ms - release_end))
+    return Track(spans)
+
+
 def read_cells(manifest):
     sprites = {}
     width, height = manifest['frameWidth'], manifest['frameHeight']
@@ -93,18 +108,22 @@ def export(directory, click_frame=None):
         draw.text((center*SCALE, 9*SCALE), heading, font=title, fill='#f8edde', anchor='mt')
         draw.text((center*SCALE, 162*SCALE), status, font=caption, fill='#d0d3d1', anchor='mt')
 
-    # The two activities start together only for this side-by-side comparison.
-    pair_ms = 2 * sum(states['drinking']['frameDurationsMs'])
-    sit = Track(run_clip(states, 'sitting', pair_ms))
-    tea = Track(run_clip(states, 'drinking', pair_ms))
+    # These two idle activities are shown side by side at their normal desktop durations.
+    pair_ms = 10100
+    sit = seated_activity(states, 'sitting', 8500, pair_ms)
+    tea = seated_activity(states, 'drinking', 8000, pair_ms)
 
     def sitting_and_tea(canvas, ms):
         a, b = sit.at(ms), tea.at(ms)
         seated = a[1] >= states['sitting']['loopStartFrame']
-        panel(canvas, a, 90, '坐下', '坐稳呼吸' if seated else '放松肩膀' if a[1] >= 9 else '屈膝坐下')
+        sit_label = ('回到待机' if a[0] == 'idle' else '起身' if ms >= 8500 else
+                     '坐稳呼吸' if seated else '放松肩膀' if a[1] >= 9 else '屈膝坐下')
+        panel(canvas, a, 90, '坐下', sit_label)
         i = b[1]
-        panel(canvas, b, 262, '喝热饮', '手捧热杯' if i < 3 or i >= 26 else
-              '抬杯' if i < 12 else '喝一口' if i < 18 else '慢慢放低')
+        tea_label = ('回到待机' if b[0] == 'idle' else '收杯起身' if ms >= 8000 and i < 9 else
+                     '坐下取杯' if i < 9 else '捧杯停留' if i <= 10 or i >= 27 else
+                     '抬杯' if i < 18 else '喝一口' if i <= 20 else '慢慢放低')
+        panel(canvas, b, 262, '喝热饮', tea_label)
 
     film(directory / 'Miko-Sitting-Tea-128pt.mp4', 352, pair_ms, sitting_and_tea)
 
@@ -120,11 +139,11 @@ def export(directory, click_frame=None):
         if ms < lead:
             label = '待机'
         elif ms < asleep:
-            label = '坐下拢尾' if cell[1] < 10 else '靠上尾巴，闭眼'
+            label = '坐下拢尾' if cell[1] < 15 else '靠上尾巴，闭眼'
         elif ms < click:
             label = f'熟睡 · 第 {int((ms-asleep)//breath)+1} 轮呼吸'
         elif ms < restored:
-            label = '单击惊醒' if cell[1] < 6 else '松开尾巴' if cell[1] < 9 else '撑起身体' if cell[1] < 21 else '安定下来'
+            label = '单击惊醒' if cell[1] < 5 else '松开尾巴' if cell[1] < 13 else '撑起身体' if cell[1] < 22 else '安定下来'
         else:
             label = '回到待机'
         panel(canvas, cell, 110, '抱尾入睡与惊醒', label)

@@ -250,7 +250,33 @@ struct SpriteAnimatorTests {
         }
     }
 
-    @Test("A click during the third sleeping breath plays the wake once and restores idle", arguments: [17, 23, 29])
+    @Test("A quiet tea timeout lowers the cup, puts it away and stands up")
+    func finishingTea() throws {
+        let manifest = try loadRepoManifest()
+        let clip = try #require(manifest.state(for: .drinking))
+        let start = try #require(clip.loopStartFrame)
+        var player = SpriteAnimator(manifest: manifest, initialState: .drinking)
+        for _ in 0..<clip.frames { player.advanceFrame() }
+        #expect(player.frameIndex == start)
+        for _ in start..<19 { player.advanceFrame() }
+        player.setState(.idle)
+        for frame in 20..<clip.frames {
+            #expect(player.displayedState == .drinking && player.displayedFrameIndex == frame)
+            player.advanceFrame()
+        }
+        for frame in (1..<start).reversed() {
+            #expect(player.displayedState == .drinking && player.displayedFrameIndex == frame)
+            player.advanceFrame()
+        }
+        #expect(player.displayedState == .idle && player.displayedFrameIndex == 0)
+        player.setState(.drinking)
+        for _ in 0..<19 { player.advanceFrame() }
+        player.setState(.idle)
+        player.setState(.waving)
+        #expect(player.displayedState == .waving && player.frameIndex == 0)
+    }
+
+    @Test("A click during the third sleeping breath plays the wake once and restores idle", arguments: [21, 25, 29])
     func wakeDuringSleepLoop(at clickFrame: Int) throws {
         let manifest = try loadRepoManifest()
         var pet = PetStateController()

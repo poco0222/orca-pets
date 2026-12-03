@@ -11,6 +11,7 @@ public struct SpriteAnimator: Equatable, Sendable {
     private var workTransition: WorkTransition?
     // On return to idle, unwind the one-time entry of the held pose.
     private var releasingPose: PetStateName?
+    private var finishingSip = false
     // During the receiving clip's first beat the hands stay on the key actually shown.
     private var heldWorkFrame: Int?
     public enum FailurePlaybackID: Equatable, Sendable {
@@ -102,6 +103,7 @@ public struct SpriteAnimator: Equatable, Sendable {
         let outgoingFrame = displayedFrameIndex
         let previousRelease = releasingPose
         releasingPose = nil
+        finishingSip = false
         heldWorkFrame = oldState == .running && previousTransition == nil &&
             manifest.state(for: newState)?.holdsPreviousWorkFrame == true ? outgoingFrame : nil
         state = newState
@@ -115,10 +117,15 @@ public struct SpriteAnimator: Equatable, Sendable {
             isFinished = saved.finished
             return true
         }
-        if newState == .idle, oldState == .petted || oldState == .peeking || oldState == .sitting,
-           let loopStart = manifest.state(for: oldState)?.loopStartFrame {
+        if newState == .idle, [.petted, .peeking, .sitting, .drinking].contains(oldState),
+           let animation = manifest.state(for: oldState), let loopStart = animation.loopStartFrame {
             let release = min(outgoingFrame - 1, loopStart - 1)
-            if release > 0 {
+            if oldState == .drinking, outgoingFrame > loopStart, outgoingFrame + 1 < animation.frames {
+                // Finish lowering the cup before reversing the pickup and standing up.
+                releasingPose = .drinking
+                finishingSip = true
+                frameIndex = outgoingFrame + 1
+            } else if release > 0 {
                 releasingPose = oldState
                 frameIndex = release
             }
@@ -163,7 +170,12 @@ public struct SpriteAnimator: Equatable, Sendable {
         guard !isFinished else { return .unchanged }
         let anim = currentAnimation
         if releasingPose != nil {
-            frameIndex -= 1
+            if finishingSip, frameIndex + 1 < anim.frames {
+                frameIndex += 1
+                return .frameChanged(frameIndex)
+            }
+            frameIndex = finishingSip ? max(0, (anim.loopStartFrame ?? 1) - 1) : frameIndex - 1
+            finishingSip = false
             if frameIndex == 0 { releasingPose = nil }
             return .frameChanged(frameIndex)
         }
