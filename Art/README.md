@@ -10,6 +10,8 @@
 
 `running-left` 和 `running-right` 分别是向左和向右走路。待机 APNG 展示一个含眨眼的完整周期。桌宠的眨眼间隔由 `SpriteAnimator` 控制。
 
+坐姿卫衣的前片和衣摆绑定到 `seatedTorso`。调整敲键幅度时，编辑 `near-sleeve` 和 `far-hand` 的手臂绑定，保留口袋上沿的位置。
+
 ## 重新导出
 
 在仓库根目录运行以下命令。导出器从应用清单读取每格时长，将新文件写入 `build/miko-art` 供检查。
