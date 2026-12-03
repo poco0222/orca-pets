@@ -9,9 +9,10 @@ def grip_offsets(frames, neutral_index, textures, origin):
     grid = np.stack(np.meshgrid(axis, axis), axis=-1).reshape(-1, 2)
     samples = np.zeros((len(frames), len(grid), 2))
     visible = np.zeros(len(grid), dtype=bool)
-    for layer, item in enumerate(frames[neutral_index]):
+    by_slot = [{item["slot"]: item for item in frame} for frame in frames]
+    for item in frames[neutral_index]:
         image = textures[item["image"]]
-        positions = np.array([f[layer]["xy"] for f in frames]).reshape(len(frames), -1, 2) * [1, -1] + origin
+        positions = np.array([frame[item["slot"]]["xy"] for frame in by_slot]).reshape(len(frames), -1, 2) * [1, -1] + origin
         uv = np.array(item["uv"]).reshape(-1, 2) * [image.shape[1], image.shape[0]]
         for tri in np.array(item["triangles"]).reshape(-1, 3):
             a, b, c = positions[neutral_index, tri]

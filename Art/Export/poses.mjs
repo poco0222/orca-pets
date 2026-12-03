@@ -18,6 +18,7 @@ if (project.animations.some(clip => clip.id === 'work')) {
 
 function drawPose(skeleton) {
   return skeleton.drawList().map(item => ({
+    slot: item.slot.data.id,
     image: item.image.id,
     xy: Array.from(item.vertices),
     uv: Array.from(item.uvs),

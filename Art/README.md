@@ -36,7 +36,7 @@ build/miko-art-venv/bin/python Art/Export/export.py Art/Miko-Idle-Work.obone Ass
 
 ## 走路与被拎起
 
-用 OpenBone 打开 `Miko-Walk-Carry.obone`。工程内嵌站姿的原始分层贴图。两条腿分别绑定大腿、小腿和鞋。脸部转向和卫衣前片各有控制骨，蝴蝶结跟随右侧马尾，星标跟随卫衣前片。
+用 OpenBone 打开 `Miko-Walk-Carry.obone`。在 `head` 图层可编辑正脸、左右侧脸和转身过渡画。蝴蝶结系在 Miko 自己的左侧马尾，朝右时大部分被远处的耳朵遮住。左右鞋尖各有自己的侧面贴图。转身时，远侧的袖子和腿移到后面，胸前星标跟随卫衣前片，尾巴从身后摆到另一边。
 
 | 时间轴 | 帧号（从 0 开始） | 应用中的播放方式 |
 | --- | --- | --- |
