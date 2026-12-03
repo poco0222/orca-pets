@@ -23,7 +23,7 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
   - `miko-fox-animated.png` 同步更新为新版 `idle` 透明 APNG 参考动图。
 - **高清平滑渲染与桌宠专属交互**（`Sources/MikoPet/PetPanel.swift`、`Sources/MikoPetCore/PetStateController.swift`、`Sources/MikoPetCore/IdleCompanionEngine.swift`、`Sources/MikoPet/MikoPetApp.swift`）：
   - `PetContentView` 按清单 `effectiveRenderingMode` 切换 `CALayer` 滤波（`v2` 启用 `.linear` / `.trilinear` 高清平滑渲染，兼容 `v1` `.nearest` 像素模式）。
-  - 拖拽升级为被鼠标拎起悬空踢脚晃荡（`dragged`）；头部悬停触发摸头享受（`petted`，移出即时恢复）；长时间闲置自动枕尾打盹（`sleeping`，零多余定时器唤醒），单击熟睡中的 Miko 触发惊醒起身（`startled`）；持续工作结束后自动伸懒腰（`stretching`）。
+  - 拖拽升级为被鼠标拎起悬空踢脚晃荡（`dragged`）；头部悬停触发摸头享受（`petted`，移出即时恢复）；长时间闲置自动抱尾打盹（`sleeping`，零多余定时器唤醒），单击熟睡中的 Miko 触发惊醒起身（`startled`）；持续工作结束后自动伸懒腰（`stretching`）。
   - 新增纯函数确定性闲置陪伴调度器 `IdleCompanionEngine`：在空闲可见期轮播托腮看你、捧杯喝热饮、哼歌摇摆、乖巧坐姿、伸懒腰等日常小剧场；仅在全桌面常驻模式穿插屏内夹紧的轻快散步（`running-right` / `running-left`），吸附 Orca 模式绝不漂移离窗；隐藏、锁屏、休眠与预览模式下零闲置定时器唤醒。
   - 状态栏与右键菜单的 `状态预览 / Preview State` 同步覆盖全部 18 态中英双语标签。
 
