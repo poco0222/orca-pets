@@ -237,3 +237,57 @@ public struct AppStrings: Equatable, Sendable {
         pick(zh: "系统设置 → 隐私与安全性 → 辅助功能", en: "System Settings → Privacy & Security → Accessibility")
     }
 }
+
+public enum SettingsText: CaseIterable, Sendable {
+    case windowTitle, openSettings, closeWindow, endPreview, general, orca, privacy, animations, hidden
+    case appearance, mode, position, language, modeHelp, temporaryHelp, resetHelp
+    case sync, current, automaticSync, scope, syncHelp, privacyHelp, enableKeyboard, enableAX, status
+    case request, systemSettings, checkAgain, keyboardHelp, axHelp, dockOnlyHelp
+    case hiddenHelp, previewHelp, autoHelp, previewing, following, work, interaction, companion
+}
+
+extension AppStrings {
+    public subscript(_ text: SettingsText) -> String {
+        switch text {
+        case .windowTitle: pick(zh: "MikoPet 设置", en: "MikoPet Settings")
+        case .openSettings: pick(zh: "设置…", en: "Settings…")
+        case .closeWindow: pick(zh: "关闭窗口", en: "Close Window")
+        case .endPreview: pick(zh: "结束预览", en: "End Preview")
+        case .general: pick(zh: "常规外观", en: "General")
+        case .orca: pick(zh: "Orca 联动", en: "Orca Sync")
+        case .privacy: pick(zh: "隐私与增强", en: "Privacy & Enhancements")
+        case .animations: pick(zh: "动作预览", en: "Animations")
+        case .hidden: pick(zh: "已隐藏", en: "Hidden")
+        case .appearance: pick(zh: "外观与位置", en: "Appearance & Position")
+        case .mode: pick(zh: "展示模式", en: "Display Mode")
+        case .position: pick(zh: "位置", en: "Position")
+        case .language: pick(zh: "界面语言", en: "Interface Language")
+        case .modeHelp: pick(zh: "全桌面常驻会在各桌面显示 Miko。吸附模式仅在 Orca 位于前台且有可见窗口时显示。", en: "Desktop mode shows Miko across desktops. Dock mode follows a visible Orca window while Orca is in front.")
+        case .temporaryHelp: pick(zh: "当前正在设置窗口旁临时展示，返回 Orca 后恢复吸附。", en: "Miko is beside Settings for now. Docking resumes when you return to Orca.")
+        case .resetHelp: pick(zh: "在吸附模式下，重置后的位置将在返回 Orca 后应用。", en: "In Dock mode, resetting position takes effect when you return to Orca.")
+        case .sync: pick(zh: "同步状态", en: "Sync Status")
+        case .current: pick(zh: "当前状态", en: "Current Status")
+        case .automaticSync: pick(zh: "自动同步 Orca 状态", en: "Sync Orca Status Automatically")
+        case .scope: pick(zh: "监听范围", en: "Workspace Scope")
+        case .syncHelp: pick(zh: "仅使用本地工作区的状态元数据，不读取对话、提示词或代码。隐藏、锁屏、休眠及预览期间暂停采样。", en: "Only approved local workspace status metadata is used. Conversations, prompts, and code stay private. Sampling pauses while Miko is hidden, during lock or sleep, and during previews.")
+        case .privacyHelp: pick(zh: "Miko 默认以 L0 零权限运行。两项增强默认关闭，关闭时不会调用对应的系统接口。MikoPet 从不请求录屏权限。", en: "Miko runs without privacy permissions (L0). Both enhancements are off by default and make no system calls while off. MikoPet never requests Screen Recording.")
+        case .enableKeyboard: pick(zh: "启用键盘敲击节奏同步", en: "Enable Keyboard Rhythm Sync")
+        case .enableAX: pick(zh: "启用辅助功能窗口增强", en: "Enable Enhanced Window Tracking")
+        case .status: pick(zh: "状态", en: "Status")
+        case .request: pick(zh: "请求权限…", en: "Request Permission…")
+        case .systemSettings: pick(zh: "打开系统设置…", en: "Open System Settings…")
+        case .checkAgain: pick(zh: "重新检测", en: "Check Again")
+        case .keyboardHelp: pick(zh: "仅在 Orca 前台感知敲击节拍，不读取字符或键码，密码等安全输入期间暂停。", en: "Only keystroke timing is used while Orca is in front. Characters and key codes are never read. Monitoring pauses during secure input.")
+        case .axHelp: pick(zh: "仅使用 Orca 窗口的位置与大小，不读取窗口标题或控件子树。", en: "Only Orca window geometry is used. Window titles and control hierarchies are never read.")
+        case .dockOnlyHelp: pick(zh: "仅在“仅 Orca 前台吸附”模式下生效。", en: "This enhancement is available in Dock to Orca mode only.")
+        case .hiddenHelp: pick(zh: "Miko 当前已隐藏，显示后即可预览动作。", en: "Miko is hidden. Show Miko to preview an animation.")
+        case .previewHelp: pick(zh: "预览期间暂停 Orca 状态切换，关闭设置窗口会自动结束预览。", en: "Orca state changes pause during a preview. Closing Settings ends the preview.")
+        case .autoHelp: pick(zh: "点击下方动作即可在 Miko 上预览，设置窗口会保持打开。", en: "Choose an animation to play it on Miko while Settings stays open.")
+        case .previewing: pick(zh: "正在预览", en: "Previewing")
+        case .following: pick(zh: "自动跟随", en: "Automatic")
+        case .work: pick(zh: "工作与状态", en: "Work & Status")
+        case .interaction: pick(zh: "互动反馈", en: "Interactions")
+        case .companion: pick(zh: "日常陪伴", en: "Companion Activities")
+        }
+    }
+}

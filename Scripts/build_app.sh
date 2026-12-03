@@ -55,13 +55,16 @@ DIST_DIR="${REPO_ROOT}/dist"
 APP_DIR="${DIST_DIR}/${APP_NAME}.app"
 
 echo "Building ${APP_NAME} (${BUILD_CONFIG})..."
+BUILD_ARGS=(--package-path "${REPO_ROOT}" -c "${BUILD_CONFIG}")
 if [[ -n "${SWIFT_BUILD_SCRATCH_PATH:-}" ]]; then
-    swift build --package-path "${REPO_ROOT}" --scratch-path "${SWIFT_BUILD_SCRATCH_PATH}" -c "${BUILD_CONFIG}"
-    BIN_DIR="$(swift build --package-path "${REPO_ROOT}" --scratch-path "${SWIFT_BUILD_SCRATCH_PATH}" -c "${BUILD_CONFIG}" --show-bin-path)"
-else
-    swift build --package-path "${REPO_ROOT}" -c "${BUILD_CONFIG}"
-    BIN_DIR="$(swift build --package-path "${REPO_ROOT}" -c "${BUILD_CONFIG}" --show-bin-path)"
+    BUILD_ARGS+=(--scratch-path "${SWIFT_BUILD_SCRATCH_PATH}")
 fi
+if SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null)" && [[ -n "${SDK_VERSION}" ]]; then
+    # SwiftPM's reproducible link otherwise records the deployment target as the SDK.
+    BUILD_ARGS+=(-Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "${SDK_VERSION}")
+fi
+swift build "${BUILD_ARGS[@]}"
+BIN_DIR="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)"
 BIN_PATH="${BIN_DIR}/${APP_NAME}"
 
 if [[ ! -x "${BIN_PATH}" ]]; then
