@@ -139,7 +139,7 @@ def export(directory, click_frame=None):
         if ms < lead:
             label = '待机'
         elif ms < asleep:
-            label = '坐稳' if cell[1] < 7 else '尾巴卷到膝前' if cell[1] < 16 else '枕着尾巴闭眼'
+            label = '坐稳' if cell[1] < 7 else '尾巴向内卷' if cell[1] < 16 else '侧头枕尾闭眼'
         elif ms < click:
             label = f'熟睡 · 第 {int((ms-asleep)//breath)+1} 轮呼吸'
         elif ms < restored:
