@@ -9,6 +9,7 @@ import subprocess
 import cv2
 import numpy as np
 from apng import APNG, PNG
+from grip import grip_offsets
 from PIL import Image
 from pillow_heif import from_pillow, open_heif
 
@@ -54,8 +55,10 @@ def draw_mesh(canvas, item, texture, origin):
 def export(project_path, manifest_path, destination, states=()):
     project = json.loads(project_path.read_text())
     manifest = json.loads(manifest_path.read_text())
+    motion_project = any(clip["id"] == "dragged" for clip in project["animations"])
+    sample_states = () if motion_project else states
     sheets = json.loads(subprocess.check_output([
-        "node", str(Path(__file__).with_name("poses.mjs")), str(project_path), str(manifest_path), *states
+        "node", str(Path(__file__).with_name("poses.mjs")), str(project_path), str(manifest_path), *sample_states
     ]))
     if (project["width"], project["height"]) != (CELL, CELL):
         raise ValueError("Expected a 384 × 384 project.")
@@ -64,7 +67,21 @@ def export(project_path, manifest_path, destination, states=()):
         data = base64.b64decode(image["src"].split(",", 1)[1])
         textures[image["id"]] = np.array(Image.open(io.BytesIO(data)).convert("RGBa"))
     origin = [project["originX"], project["originY"]]
-    for name, frames in sheets.items():
+    if motion_project:
+        setup = sheets.pop("setupPose")
+        drag = manifest["states"]["dragged"]
+        neutral = sheets["dragged"][drag["dragNeutralFrame"]]
+        drag["dragGripOffsets"] = grip_offsets(sheets["dragged"], drag["dragNeutralFrame"], textures, origin)
+        # Register the first pickup too, including grabs on a shoe halfway through its stride.
+        sources = {"idle": [setup], **{n: sheets[n] for n in ("running-left", "running-right")}}
+        drag["dragPickupOffsets"] = {
+            name: [grip_offsets([source, neutral], 0, textures, origin)[1] for source in poses]
+            for name, poses in sources.items()
+        }
+    for name in states or sheets:
+        if name not in sheets:
+            raise ValueError(f"No editable clip for {name} in {project_path.name}.")
+        frames = sheets[name]
         state = manifest["states"][name]
         if len(frames) != state["frames"] or len(frames) != 30:
             raise ValueError(f"Expected 30 cells for {name}.")
@@ -91,6 +108,10 @@ def export(project_path, manifest_path, destination, states=()):
                 animation.append(PNG.from_bytes(data.getvalue()), delay=duration, delay_den=1000,
                                  blend_op=0, depose_op=0)
             animation.save(str(destination / "miko-fox-animated.png"))
+    if motion_project:
+        (destination / manifest_path.name).write_text(
+            json.dumps(manifest, indent=2, ensure_ascii=False, separators=(",", " : "), sort_keys=True) + "\n"
+        )
 
 
 if __name__ == "__main__":
@@ -98,6 +119,6 @@ if __name__ == "__main__":
     parser.add_argument("project", type=Path)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--states", nargs="+", choices=("idle", "running", "waiting", "review", "failed"))
+    parser.add_argument("--states", nargs="+", choices=("idle", "running", "waiting", "review", "failed", "running-left", "running-right", "dragged"))
     args = parser.parse_args()
     export(args.project, args.manifest, args.output, args.states or ())

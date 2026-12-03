@@ -40,7 +40,7 @@ public struct SpriteAnimator: Equatable, Sendable {
     public init(manifest: AnimationManifest, initialState: PetStateName = .idle) {
         self.manifest = manifest
         self.state = initialState
-        self.frameIndex = 0
+        self.frameIndex = manifest.state(for: initialState)?.dragNeutralFrame ?? 0
         self.isFinished = false
     }
 
@@ -55,6 +55,7 @@ public struct SpriteAnimator: Equatable, Sendable {
     public var currentFrameDurationMs: Int? {
         guard !isFinished else { return nil }
         let anim = currentAnimation
+        if anim.dragNeutralFrame != nil { return nil }
         if workTransition == nil, let typingPose,
            showingRecoil || displayedFrameIndex == manifest.resolvedTypingFrameIndex(forLegacyFrame: typingPose, recoil: true) {
             return nil
@@ -99,7 +100,7 @@ public struct SpriteAnimator: Equatable, Sendable {
         workTransition = nil
         typingPose = nil
         showingRecoil = false
-        frameIndex = 0
+        frameIndex = manifest.state(for: newState)?.dragNeutralFrame ?? 0
         if let saved = coveredStatuses.removeValue(forKey: newState), !resetIfSame || sameFailure {
             frameIndex = saved.frame
             heldWorkFrame = saved.heldWorkFrame
@@ -142,6 +143,7 @@ public struct SpriteAnimator: Equatable, Sendable {
     public mutating func advanceFrame() -> StepResult {
         guard !isFinished else { return .unchanged }
         let anim = currentAnimation
+        if anim.dragNeutralFrame != nil { return .unchanged }
         heldWorkFrame = nil
         if let direction = workTransition, let start = anim.workEntryStartFrame {
             let next = frameIndex + (direction == .sittingDown ? 1 : -1)
@@ -158,7 +160,7 @@ public struct SpriteAnimator: Equatable, Sendable {
             showingRecoil = true
             return .frameChanged(displayedFrameIndex)
         }
-        let frameCount = max(1, anim.workEntryStartFrame ?? anim.frames)
+        let frameCount = max(1, anim.workEntryStartFrame ?? anim.strollTurnStartFrame ?? anim.frames)
         if let start = anim.idleBlinkStartFrame, frameIndex + 1 == start {
             breathsUntilBlink -= 1
             if breathsUntilBlink > 0 {

@@ -34,21 +34,23 @@ final class PetContentView: NSView {
     var onDoubleClick: (() -> Void)?
     var onHoverEnter: (() -> Void)?
     var onHoverExit: (() -> Void)?
-    var onDragBegan: ((Double) -> Void)?
+    var onDragBegan: ((Double, CGPoint) -> Void)?
     var onDragMoved: ((CGPoint, Double) -> Void)?
     var onDragEnded: ((CGPoint) -> Void)?
     var onRequestContextMenu: (() -> NSMenu)?
 
     private let spriteLayer = CALayer()
+    private var spriteOffset = CGPoint.zero
     private let badgeLayer = CALayer()
     private var badgeImageCache: [PetBadge: CGImage] = [:]
     private var currentBadge: PetBadge?
 
     private var trackingArea: NSTrackingArea?
-    private var isTrackingLeftMouse = false
+    private(set) var isTrackingLeftMouse = false
     private var didStartDragging = false
     private var dragStartScreenPoint: CGPoint = .zero
     private var dragStartWindowOrigin: CGPoint = .zero
+    private var gripFraction = CGPoint.zero
     private var lastDirectionAnchorX: CGFloat = 0
 
     override init(frame frameRect: NSRect) {
@@ -95,7 +97,7 @@ final class PetContentView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        spriteLayer.frame = bounds
+        spriteLayer.frame = bounds.offsetBy(dx: spriteOffset.x, dy: spriteOffset.y)
         updateBadgeFrame()
         CATransaction.commit()
     }
@@ -136,9 +138,11 @@ final class PetContentView: NSView {
         CATransaction.commit()
     }
 
-    func update(frameImage: CGImage?, badge: PetBadge?) {
+    func update(frameImage: CGImage?, badge: PetBadge?, spriteOffset: CGPoint = .zero) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        spriteLayer.frame = bounds.offsetBy(dx: spriteOffset.x, dy: spriteOffset.y)
+        self.spriteOffset = spriteOffset
         spriteLayer.contents = frameImage
         if currentBadge != badge {
             currentBadge = badge
@@ -176,6 +180,8 @@ final class PetContentView: NSView {
         isTrackingLeftMouse = true
         didStartDragging = false
         dragStartScreenPoint = NSEvent.mouseLocation
+        let local = convert(event.locationInWindow, from: nil)
+        gripFraction = CGPoint(x: local.x / bounds.width, y: 1 - local.y / bounds.height)
         dragStartWindowOrigin = window.frame.origin
         lastDirectionAnchorX = dragStartScreenPoint.x
     }
@@ -193,7 +199,7 @@ final class PetContentView: NSView {
             }
             didStartDragging = true
             lastDirectionAnchorX = currentPoint.x
-            onDragBegan?(Double(totalDX))
+            onDragBegan?(Double(totalDX), gripFraction)
         }
 
         let proposedOrigin = CGPoint(

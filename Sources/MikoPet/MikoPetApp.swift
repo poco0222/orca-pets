@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import MikoPetCore
+import MikoMotion
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -38,6 +39,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var idleBehaviorTimer: Timer?
     private var strollTimer: Timer?
     private var lastStrollTickTime: TimeInterval?
+    private var walk: MikoWalk?
+    private var sway = MikoSway()
+    private var dragGrip = CGPoint.zero
+    private var pickupOffset = CGPoint.zero
+    private var dragPointerOrigin = CGPoint.zero
+    private var dragPaintOffset = CGPoint.zero
+    private var lastDragX = 0.0
+    private var lastSwayTick: TimeInterval?
     private var typingTimer: Timer?
     private var typingTimerGeneration: UInt64 = 0
     private var failureDecayTimer: Timer?
@@ -132,8 +141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         view.onHoverExit = { [weak self] in
             self?.handleHoverExit()
         }
-        view.onDragBegan = { [weak self] deltaX in
-            self?.handleDragBegan(deltaX: deltaX)
+        view.onDragBegan = { [weak self] deltaX, grip in
+            self?.handleDragBegan(deltaX: deltaX, grip: grip)
         }
         view.onDragMoved = { [weak self] proposedOrigin, deltaX in
             self?.handleDragMoved(proposedOrigin: proposedOrigin, deltaX: deltaX)
@@ -431,20 +440,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         scheduleNextFrameIfNeeded()
     }
 
+    private func walkPaintOffset(_ motion: MikoWalk, cycle: Int) -> CGFloat {
+        let windowX = panel.map { Double($0.frame.minX) } ?? motion.x
+        return CGFloat(motion.x - windowX + miko_walk_paint_offset(motion, Int32(cycle)))
+    }
+
     private func renderCurrentFrame() {
         guard isPanelVisible, let animator, let spriteSheet, let petView else { return }
         let presentation = stateController.presentation
-        let frameImage = spriteSheet.frame(for: animator.displayedState, index: animator.displayedFrameIndex)
-        petView.update(frameImage: frameImage, badge: presentation.badge)
+        var index = animator.displayedFrameIndex
+        var offset = CGPoint.zero
+        if stateController.isDragging, let neutral = animator.currentAnimation.dragNeutralFrame,
+           let grids = animator.currentAnimation.dragGripOffsets {
+            index = Int(miko_sway_frame(sway, Int32(neutral), Int32(grids.count)))
+            dragPaintOffset = animator.currentAnimation.gripCompensation(at: dragGrip, frame: index, size: petView.bounds.size)
+            dragPaintOffset.x += pickupOffset.x * petView.bounds.width
+            dragPaintOffset.y += pickupOffset.y * petView.bounds.height
+            placeDraggedPanel()
+        } else if let walk, case .strolling = stateController.idleActivity,
+                  let cycle = animator.currentAnimation.strollTurnStartFrame {
+            index = Int(walk.frame)
+            offset.x = walkPaintOffset(walk, cycle: cycle)
+        }
+        let frameImage = spriteSheet.frame(for: animator.displayedState, index: index)
+        petView.update(frameImage: frameImage, badge: presentation.badge, spriteOffset: offset)
     }
 
     private func scheduleNextFrameIfNeeded() {
         guard frameTimer == nil else { return }
         guard isPanelVisible, !orcaTracker.isScreenLocked, !orcaTracker.isSystemAsleep,
-              let animator,
-              let durationMs = animator.currentFrameDurationMs
-        else {
-            return
+              let animator else { return }
+        let durationMs: Int
+        if stateController.isDragging, animator.currentAnimation.dragNeutralFrame != nil {
+            guard lastSwayTick != nil else { return }
+            durationMs = 17
+        } else {
+            if case .strolling = stateController.idleActivity, animator.currentAnimation.strollTurnStartFrame != nil {
+                return // The window and its planted foot share the stroll tick.
+            }
+            guard let duration = animator.currentFrameDurationMs else { return }
+            durationMs = duration
         }
 
         let timing = frameClock.schedule(now: monotonicNow(), frameDurationMs: durationMs)
@@ -469,6 +504,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard isPanelVisible,
               var animator
         else {
+            return
+        }
+
+        if stateController.isDragging, animator.currentAnimation.dragNeutralFrame != nil,
+           let previous = lastSwayTick, let panel,
+           case let .dragging(direction) = stateController.interaction {
+            let now = monotonicNow()
+            let x = Double(dragPointerOrigin.x)
+            miko_sway_step(&sway, x - lastDragX, direction == .right ? 1 : -1,
+                           min(0.1, max(0.001, now - previous)), Double(panel.frame.width))
+            lastDragX = x
+            lastSwayTick = sway.lean == 0 && sway.velocity == 0 ? nil : now
+            renderCurrentFrame()
+            if lastSwayTick == nil { frameClock.reset() }
+            scheduleNextFrameIfNeeded()
             return
         }
 
@@ -591,6 +641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func startStrollTimerIfNeeded() {
         guard strollTimer == nil else { return }
         lastStrollTickTime = monotonicNow()
+        handleStrollTick()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.handleStrollTick()
@@ -605,6 +656,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         strollTimer?.invalidate()
         strollTimer = nil
         lastStrollTickTime = nil
+        walk = nil
         if persistOrigin && wasRunning && preferences.displayMode == .alwaysOnDesktop, let panel {
             preferences.desktopOrigin = panel.frame.origin
         }
@@ -623,6 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let now = monotonicNow()
         let dt = min(0.1, max(0.0, now - (lastStrollTickTime ?? now)))
         lastStrollTickTime = now
+        if petView?.isTrackingLeftMouse == true { return }
 
         let screens = orcaTracker.currentScreens()
         let currentFrame = panel.frame
@@ -630,6 +683,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let screenVisible = screens.first(where: { $0.frame.contains(center) })?.visibleFrame
             ?? screens.first?.visibleFrame
         guard let screenVisible else { return }
+
+        if let animation = animator?.currentAnimation, let cycle = animation.strollTurnStartFrame {
+            let bounds = IdleCompanionEngine.strollBounds(width: currentFrame.width, screen: screenVisible)
+            let left = Double(bounds.lowerBound), right = Double(bounds.upperBound)
+            let sign: Int32 = direction == .right ? 1 : -1
+            var motion = walk ?? miko_walk_begin(Double(currentFrame.minX), left, right, sign,
+                                                  Double(currentFrame.width), Int32(cycle))
+            miko_walk_step(&motion, dt, idleEngine.strollSpeedPointsPerSecond, left, right,
+                           Double(currentFrame.width), Int32(cycle), Int32(animation.frames - cycle),
+                           Double(animation.frameDurationsMs[cycle]) / 1000)
+            walk = motion
+            panel.setFrameOrigin(CGPoint(x: motion.x, y: currentFrame.minY))
+            if motion.direction != sign {
+                let next: PetIdleActivity.StrollDirection = motion.direction > 0 ? .right : .left
+                idleEngine.setStrollDirection(next)
+                stateController.setIdleActivity(.strolling(direction: next))
+                syncPresentation(resetAnimationIfSame: false)
+            } else {
+                renderCurrentFrame()
+            }
+            return
+        }
 
         let stepped = IdleCompanionEngine.stepStrollOrigin(
             currentOrigin: currentFrame.origin,
@@ -687,7 +762,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func handleDragBegan(deltaX: Double) {
+    private func handleDragBegan(deltaX: Double, grip: CGPoint) {
+        sway = MikoSway()
+        pickupOffset = .zero
+        dragGrip = grip
+        if let animator, let drag = animator.manifest.state(for: .dragged),
+           let maps = drag.dragPickupOffsets?[animator.displayedState.rawValue] {
+            let index = maps.count == 1 ? 0 : (walk.map { Int($0.frame) } ?? animator.displayedFrameIndex)
+            // The walk layer may sit a fraction of a point off the panel's pixel origin.
+            let paintX: CGFloat
+            if let walk, let cycle = animator.currentAnimation.strollTurnStartFrame, let panel {
+                paintX = walkPaintOffset(walk, cycle: cycle) / panel.frame.width
+            } else {
+                paintX = 0
+            }
+            let source = CGPoint(x: grip.x - paintX, y: grip.y)
+            pickupOffset = AnimationState.gripCompensation(in: maps[index], at: source, size: CGSize(width: 1, height: 1))
+            pickupOffset.x += paintX
+            dragGrip = CGPoint(x: grip.x - pickupOffset.x, y: grip.y + pickupOffset.y)
+        }
+        dragPaintOffset = .zero
+        dragPointerOrigin = panel?.frame.origin ?? .zero
+        lastDragX = Double(dragPointerOrigin.x)
+        lastSwayTick = monotonicNow()
         stopStrollTimer(persistOrigin: false)
         stopIdleBehaviorTimer()
         idleEngine.noteUserOrAgentActivity(now: monotonicNow())
@@ -719,25 +816,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func handleDragMoved(proposedOrigin: CGPoint, deltaX: Double) {
+    private func placeDraggedPanel() {
         guard let panel else { return }
-        let screens = orcaTracker.currentScreens()
-        let clampedOrigin = clampOriginForCurrentMode(
-            proposedOrigin,
-            size: panel.frame.size,
-            screens: screens,
-            orcaFrame: lastOrcaWindowFrame
-        )
-        panel.setFrameOrigin(clampedOrigin)
+        // Move the transparent window itself. A large compensation when a tail tip
+        // is held must not clip the rest of the character at the window border.
+        let target = CGPoint(x: dragPointerOrigin.x + dragPaintOffset.x,
+                             y: dragPointerOrigin.y + dragPaintOffset.y)
+        let origin = clampOriginForCurrentMode(target, size: panel.frame.size,
+                                               screens: orcaTracker.currentScreens(), orcaFrame: lastOrcaWindowFrame)
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+    }
 
-        let previousPresentation = stateController.presentation
+    private func handleDragMoved(proposedOrigin: CGPoint, deltaX: Double) {
+        dragPointerOrigin = proposedOrigin
         stateController.updateDrag(deltaX: deltaX)
-        if stateController.presentation != previousPresentation {
-            syncPresentation(resetAnimationIfSame: false)
+        placeDraggedPanel()
+        if lastSwayTick == nil && Double(proposedOrigin.x) != lastDragX {
+            lastSwayTick = monotonicNow()
+            scheduleNextFrameIfNeeded()
         }
     }
 
     private func handleDragEnded(finalOrigin: CGPoint) {
+        lastSwayTick = nil
         guard let panel else { return }
         let screens = orcaTracker.currentScreens()
         let startedWindowID = dragStartOrcaWindowID
@@ -923,7 +1024,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             mode: mode,
             manuallyHidden: manuallyHidden,
             petSize: petSize,
-            savedDesktopOrigin: preferences.desktopOrigin,
+            savedDesktopOrigin: strollTimer == nil ? preferences.desktopOrigin : panel.frame.origin,
             orcaDockOffset: preferences.orcaDockOffset,
             screens: screens,
             orca: snapshot,

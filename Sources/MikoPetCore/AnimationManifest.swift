@@ -38,6 +38,11 @@ public struct AnimationState: Codable, Equatable, Sendable {
     public let workEntryStartFrame: Int?
     public let loopStartFrame: Int?
     public let holdsPreviousWorkFrame: Bool?
+    public let strollTurnStartFrame: Int?
+    public let dragNeutralFrame: Int?
+    /// Row-major little-endian Int16 x/y displacements in source pixels, sampled on a square grid.
+    public let dragGripOffsets: [Data]?
+    public let dragPickupOffsets: [String: [Data]]?
     public let idleBlinkStartFrame: Int?
     public let landingHoldFrameIndex: Int?
     public let frames: Int
@@ -50,8 +55,14 @@ public struct AnimationState: Codable, Equatable, Sendable {
         frames: Int, frameDurationsMs: [Int], loop: Bool,
         typingPoseFrames: [Int]? = nil, landingHoldFrameIndex: Int? = nil,
         typingRecoilFrames: [Int]? = nil, workEntryStartFrame: Int? = nil, idleBlinkStartFrame: Int? = nil,
-        loopStartFrame: Int? = nil, holdsPreviousWorkFrame: Bool? = nil
+        loopStartFrame: Int? = nil, holdsPreviousWorkFrame: Bool? = nil,
+        strollTurnStartFrame: Int? = nil, dragNeutralFrame: Int? = nil, dragGripOffsets: [Data]? = nil,
+        dragPickupOffsets: [String: [Data]]? = nil
     ) {
+        self.strollTurnStartFrame = strollTurnStartFrame
+        self.dragNeutralFrame = dragNeutralFrame
+        self.dragGripOffsets = dragGripOffsets
+        self.dragPickupOffsets = dragPickupOffsets
         self.sheet = sheet
         self.columns = columns
         self.rows = rows
@@ -247,6 +258,26 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
             }
             guard state.frames > 0, state.frames <= capacity else {
                 throw ValidationError.invalidFrameCount(state: stateName, frames: state.frames, maxColumns: capacity)
+            }
+            if let first = state.strollTurnStartFrame {
+                guard ["running-left", "running-right"].contains(stateName), (1..<state.frames).contains(first),
+                      Set(state.frameDurationsMs.dropFirst(first)).count == 1 else {
+                    throw ValidationError.invalidLayout("Invalid stroll turn for '\(stateName)'.")
+                }
+            }
+            if state.dragGripOffsets != nil || state.dragNeutralFrame != nil {
+                guard stateName == "dragged", let neutral = state.dragNeutralFrame,
+                      neutral > 0, neutral < state.frames - 1,
+                      let grid = state.dragGripOffsets, grid.count == state.frames,
+                      grid.allSatisfy({ $0.count == 25 * 25 * 4 }) else {
+                    throw ValidationError.invalidLayout("Invalid drag pose map for '\(stateName)'.")
+                }
+            }
+            if let pickup = state.dragPickupOffsets {
+                guard state.dragNeutralFrame != nil, pickup.allSatisfy({ name, maps in
+                    guard let count = states[name]?.frames else { return false }
+                    return (maps.count == 1 || maps.count == count) && maps.allSatisfy { $0.count == 25 * 25 * 4 }
+                }) else { throw ValidationError.invalidLayout("Invalid grip at pickup for '\(stateName)'.") }
             }
             if let poses = state.typingPoseFrames,
                poses.count != 5 || !poses.allSatisfy((0..<state.frames).contains) {

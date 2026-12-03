@@ -33,3 +33,27 @@ build/miko-art-venv/bin/python Art/Export/export.py Art/Miko-Idle-Work.obone Ass
 可在命令末尾加上 `--states waiting review failed` 单独导出这三段。
 
 完整导出包含五张 2304 × 1920 的透明 HEIC 和一张待机参考 APNG。每张图集横向 6 格、纵向 5 格，每格 384 × 384。调整剪辑节奏时，应同时更新清单中的时长并重新导出。
+
+## 走路与被拎起
+
+用 OpenBone 打开 `Miko-Walk-Carry.obone`。工程内嵌站姿的原始分层贴图。两条腿分别绑定大腿、小腿和鞋。脸部转向和卫衣前片各有控制骨，蝴蝶结跟随右侧马尾，星标跟随卫衣前片。
+
+| 时间轴 | 帧号（从 0 开始） | 应用中的播放方式 |
+| --- | --- | --- |
+| running-left / running-right | 0–23 | 一圈两步，默认 128 pt 时整圈 20.8 pt，每步 10.4 pt。按窗口横移距离选帧。 |
+| running-left / running-right | 24–29 | 进入该方向前的 240 ms 转身。窗口在边缘停住，让重心先移到支撑腿，尾巴最后回正。 |
+| dragged | 0–29 | 第 14 格为垂直悬停。0 和 29 分别是脚和尾巴向左、向右摆到最远的姿势。鼠标速度和方向驱动阻尼摆动。反向时，尾巴从背后绕到另一侧，停稳后停止动画计时。 |
+
+导出前先按上文安装 OpenBone 和 Python 依赖。在仓库根目录执行下面的导出命令。
+
+```bash
+python3 Art/Export/export.py Art/Miko-Walk-Carry.obone Assets/miko-animations.json build/miko-motion
+```
+
+将输出的三张图集和 `miko-animations.json` 一起复制到 `Assets` 对应位置。导出器按中立姿势的可见贴图，生成每一格的抓点位移，连同图集一起更新清单。
+
+两段预览使用应用的 C 运动计算和发布图集。离线桌面输入为 26 pt/s 的 3.2 秒散步，以及带有鼠标停顿和松手事件的一次拖拽。可用以下命令重播，需要 C 编译器和 FFmpeg。
+
+```bash
+python3 Art/Export/replay.py build/miko-previews
+```

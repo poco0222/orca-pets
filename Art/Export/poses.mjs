@@ -5,17 +5,24 @@ const [projectFile, manifestFile, ...selection] = process.argv.slice(2);
 const project = JSON.parse(readFileSync(projectFile, 'utf8'));
 const {states} = JSON.parse(readFileSync(manifestFile, 'utf8'));
 const split = states.running.workEntryStartFrame;
-const clips = {
-  idle: [['idle', states.idle.frameDurationsMs]],
-  running: [
+const clips = {};
+for (const animation of project.animations) {
+  if (states[animation.id]) clips[animation.id] = [[animation.id, states[animation.id].frameDurationsMs]];
+}
+if (project.animations.some(clip => clip.id === 'work')) {
+  clips.running = [
     ['work', states.running.frameDurationsMs.slice(0, split)],
     ['sit', states.running.frameDurationsMs.slice(split)],
-  ],
-};
-for (const name of ['waiting', 'review', 'failed']) {
-  if (project.animations.some(clip => clip.id === name)) {
-    clips[name] = [[name, states[name].frameDurationsMs]];
-  }
+  ];
+}
+
+function drawPose(skeleton) {
+  return skeleton.drawList().map(item => ({
+    image: item.image.id,
+    xy: Array.from(item.vertices),
+    uv: Array.from(item.uvs),
+    triangles: Array.from(item.indices),
+  }));
 }
 
 const sheets = {};
@@ -29,15 +36,11 @@ for (const state of selection.length ? selection : Object.keys(clips)) {
     let elapsedMs = 0;
     for (const duration of durations) {
       seekAnimation(skeleton, animation, elapsedMs / 1000);
-      poses.push(skeleton.drawList().map(item => ({
-        image: item.image.id,
-        xy: Array.from(item.vertices),
-        uv: Array.from(item.uvs),
-        triangles: Array.from(item.indices),
-      })));
+      poses.push(drawPose(skeleton));
       elapsedMs += duration;
     }
   }
   sheets[state] = poses;
 }
+if (clips.dragged) sheets.setupPose = drawPose(new Skeleton(project));
 process.stdout.write(JSON.stringify(sheets));
