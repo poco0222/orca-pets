@@ -7,7 +7,8 @@ const {states} = JSON.parse(readFileSync(manifestFile, 'utf8'));
 const split = states.running.workEntryStartFrame;
 const clips = {};
 for (const animation of project.animations) {
-  if (states[animation.id]) clips[animation.id] = [[animation.id, states[animation.id].frameDurationsMs]];
+  const state = animation.id === 'jump' ? 'jumping' : animation.id;
+  if (states[state]) clips[state] = [[animation.id, states[state].frameDurationsMs]];
 }
 if (project.animations.some(clip => clip.id === 'work')) {
   clips.running = [

@@ -76,3 +76,23 @@ python3 Art/Export/replay.py build/miko-previews
 python3 Art/Export/export.py Art/Miko-Standing.obone Assets/miko-animations.json Assets
 python3 Art/Export/replay_standing.py build/Miko-Standing-128pt.mp4
 ```
+
+## 坐姿、热饮、抱尾与惊醒
+
+用 OpenBone 打开 `Miko-Rest.obone`。四条时间轴共用待机脸和领口。杯沿是 `mug` 的旋转支点，两侧手指随杯移动。熟睡时，脸颊、指尖和尾巴维持接触，胸口和发梢仍有很轻的呼吸变化。惊醒先动耳朵和眼睛，再松手、扶膝起身，末格接回站立待机。
+
+| 动作 | 帧号（从 0 计数） | 桌宠中的播放方式 |
+| --- | --- | --- |
+| sitting | 0–12 屈膝坐下并松肩，13–29 呼吸和转移视线 | 只循环坐稳段。活动结束回待机时倒放坐下段起身。 |
+| drinking | 0–2 捧杯，3–12 抬杯，13–17 贴嘴轻倾，18–25 放低，26–29 停留 | 每圈 4 秒。一次 8 秒的闲置活动可喝两口。 |
+| sleeping | 0–16 坐下、拢尾、靠上去并闭眼，17–29 熟睡 | 入睡段 1.21 秒，之后每 2.73 秒呼吸一轮。光标移到头上仍可单击惊醒。 |
+| startled | 0 承接熟睡，1–5 竖耳睁眼，6–15 松手扶膝，16–29 起身安定 | 睡眠中单击后播放一次，1.558 秒后由现有状态控制器恢复当前状态。 |
+
+在仓库根目录执行以下命令可重导图集和两段 128 pt 离线回放。预览以 2× 像素、60 fps 录制，按清单中的逐格时长显示。睡眠片段在两轮完整呼吸后的第三轮模拟单击，默认点击第 23 格。可给回放命令加上 `--click-frame 29`，指定熟睡段内的任一帧。
+
+```bash
+python3 Art/Export/export.py Art/Miko-Rest.obone Assets/miko-animations.json Assets
+python3 Art/Export/replay_rest.py build/miko-rest
+```
+
+完整工程的另四个 OpenBone 文件分别包含跳跃（`Miko-Jump.obone`）、待机与工作状态（`Miko-Idle-Work.obone`）、散步与拖拽（`Miko-Walk-Carry.obone`）、站姿互动（`Miko-Standing.obone`）。应用运行时使用 `Assets/states` 下的 18 张透明 HEIC。

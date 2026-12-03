@@ -9,8 +9,8 @@ public struct SpriteAnimator: Equatable, Sendable {
     // The seated entry occupies the tail of the running sheet. Walk it backwards to stand.
     private enum WorkTransition: Equatable, Sendable { case sittingDown, standingUp }
     private var workTransition: WorkTransition?
-    // On return to idle, unwind the one-time entry of a standing hold.
-    private var releasingStand: PetStateName?
+    // On return to idle, unwind the one-time entry of the held pose.
+    private var releasingPose: PetStateName?
     // During the receiving clip's first beat the hands stay on the key actually shown.
     private var heldWorkFrame: Int?
     public enum FailurePlaybackID: Equatable, Sendable {
@@ -30,7 +30,7 @@ public struct SpriteAnimator: Equatable, Sendable {
     private var blinkIntervalIndex = 0
 
     public var displayedState: PetStateName {
-        if let releasingStand { return releasingStand }
+        if let releasingPose { return releasingPose }
         return workTransition == nil && heldWorkFrame == nil ? state : .running
     }
 
@@ -50,7 +50,7 @@ public struct SpriteAnimator: Equatable, Sendable {
     }
 
     public var currentAnimation: AnimationState {
-        if let anim = manifest.state(for: releasingStand ?? (workTransition == nil ? state : .running)) {
+        if let anim = manifest.state(for: releasingPose ?? (workTransition == nil ? state : .running)) {
             return anim
         }
         return AnimationState(row: 0, frames: 1, frameDurationsMs: [1000], loop: true)
@@ -60,7 +60,7 @@ public struct SpriteAnimator: Equatable, Sendable {
     public var currentFrameDurationMs: Int? {
         guard !isFinished else { return nil }
         let anim = currentAnimation
-        if releasingStand == .petted { return max(1, anim.frameDurationsMs[frameIndex] / 2) }
+        if releasingPose == .petted { return max(1, anim.frameDurationsMs[frameIndex] / 2) }
         if anim.dragNeutralFrame != nil { return nil }
         if workTransition == nil, let typingPose,
            showingRecoil || displayedFrameIndex == manifest.resolvedTypingFrameIndex(forLegacyFrame: typingPose, recoil: true) {
@@ -100,8 +100,8 @@ public struct SpriteAnimator: Equatable, Sendable {
             failureAlertID = newAlertID
         }
         let outgoingFrame = displayedFrameIndex
-        let previousRelease = releasingStand
-        releasingStand = nil
+        let previousRelease = releasingPose
+        releasingPose = nil
         heldWorkFrame = oldState == .running && previousTransition == nil &&
             manifest.state(for: newState)?.holdsPreviousWorkFrame == true ? outgoingFrame : nil
         state = newState
@@ -115,11 +115,11 @@ public struct SpriteAnimator: Equatable, Sendable {
             isFinished = saved.finished
             return true
         }
-        if newState == .idle, oldState == .petted || oldState == .peeking,
+        if newState == .idle, oldState == .petted || oldState == .peeking || oldState == .sitting,
            let loopStart = manifest.state(for: oldState)?.loopStartFrame {
             let release = min(outgoingFrame - 1, loopStart - 1)
             if release > 0 {
-                releasingStand = oldState
+                releasingPose = oldState
                 frameIndex = release
             }
         } else if newState == previousRelease {
@@ -162,9 +162,9 @@ public struct SpriteAnimator: Equatable, Sendable {
     public mutating func advanceFrame() -> StepResult {
         guard !isFinished else { return .unchanged }
         let anim = currentAnimation
-        if releasingStand != nil {
+        if releasingPose != nil {
             frameIndex -= 1
-            if frameIndex == 0 { releasingStand = nil }
+            if frameIndex == 0 { releasingPose = nil }
             return .frameChanged(frameIndex)
         }
         if anim.dragNeutralFrame != nil { return .unchanged }

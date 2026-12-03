@@ -237,7 +237,8 @@ public struct PetStateController: Equatable, Sendable {
 
     @discardableResult
     public mutating func handleHoverEnter(now: TimeInterval) -> Bool {
-        guard interaction == nil else { return false }
+        // Moving onto a sleeping pet must leave the following mouse-up free to wake her.
+        guard interaction == nil, !isSleeping else { return false }
         if let last = lastHoverTriggerTime, now - last < hoverCooldown {
             return false
         }

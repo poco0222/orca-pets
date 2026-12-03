@@ -84,7 +84,9 @@ struct PetStateControllerTests {
         #expect(controller.isSleeping)
         #expect(controller.presentation == PetPresentation(animation: .sleeping, badge: nil))
 
-        // Clicking a sleeping pet wakes her with a startled hop, then returns to idle on finish.
+        // Moving onto the head before mouse-up must leave the sleeping activity in place.
+        let pettedInSleep = controller.handleHoverEnter(now: 1)
+        #expect(!pettedInSleep && controller.isSleeping)
         controller.handleSingleClick()
         #expect(!controller.isSleeping)
         #expect(controller.presentation == PetPresentation(animation: .startled, badge: nil))

@@ -225,10 +225,10 @@ struct SpriteAnimatorTests {
         #expect(animator.displayedState == .jumping && animator.displayedFrameIndex == 0)
     }
 
-    @Test("Standing holds skip their entry on wrap, release immediately and can be interrupted")
-    func standingHolds() throws {
+    @Test("Held poses skip their entry on wrap, release immediately and can be interrupted")
+    func heldPoses() throws {
         let manifest = try loadRepoManifest()
-        for name in [PetStateName.petted, .peeking] {
+        for name in [PetStateName.petted, .peeking, .sitting] {
             let anim = try #require(manifest.state(for: name))
             let start = try #require(anim.loopStartFrame)
             var player = SpriteAnimator(manifest: manifest, initialState: name)
@@ -248,6 +248,38 @@ struct SpriteAnimatorTests {
             player.setState(.waving)
             #expect(player.displayedState == .waving && player.displayedFrameIndex == 0)
         }
+    }
+
+    @Test("A click during the third sleeping breath plays the wake once and restores idle", arguments: [17, 23, 29])
+    func wakeDuringSleepLoop(at clickFrame: Int) throws {
+        let manifest = try loadRepoManifest()
+        var pet = PetStateController()
+        var player = SpriteAnimator(manifest: manifest)
+        pet.setIdleActivity(.sleeping)
+        player.setState(pet.presentation.animation)
+        let sleep = try #require(manifest.state(for: .sleeping))
+        let start = try #require(sleep.loopStartFrame)
+        for _ in 0..<start { player.advanceFrame() }
+        for _ in 0..<2 {
+            for frame in start..<sleep.frames {
+                #expect(player.frameIndex == frame)
+                player.advanceFrame()
+            }
+        }
+        for _ in start..<clickFrame { player.advanceFrame() }
+        #expect(player.frameIndex == clickFrame)
+        let hover = pet.handleHoverEnter(now: 8)
+        #expect(!hover)
+        pet.handleSingleClick()
+        player.setState(pet.presentation.animation)
+        #expect(player.displayedState == .startled && player.displayedFrameIndex == 0)
+        let wake = try #require(manifest.state(for: .startled))
+        for frame in 1..<wake.frames { #expect(player.advanceFrame() == .frameChanged(frame)) }
+        #expect(player.advanceFrame() == .finished)
+        let restored = pet.handleAnimationFinished()
+        #expect(restored)
+        player.setState(pet.presentation.animation)
+        #expect(player.displayedState == .idle && player.displayedFrameIndex == 0)
     }
 
     @Test("Leaving the head partway through entry restores idle or the live work cue")
