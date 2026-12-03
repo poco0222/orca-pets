@@ -107,7 +107,7 @@ public struct AppStrings: Equatable, Sendable {
         case .petted:
             return pick(zh: "摸头享受", en: "petted")
         case .sleeping:
-            return pick(zh: "抱尾打盹", en: "sleeping")
+            return pick(zh: "枕尾打盹", en: "sleeping")
         case .startled:
             return pick(zh: "惊醒", en: "startled")
         case .stretching:

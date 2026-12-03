@@ -139,14 +139,14 @@ def export(directory, click_frame=None):
         if ms < lead:
             label = '待机'
         elif ms < asleep:
-            label = '坐下拢尾' if cell[1] < 15 else '靠上尾巴，闭眼'
+            label = '坐稳' if cell[1] < 7 else '尾巴卷到膝前' if cell[1] < 16 else '枕着尾巴闭眼'
         elif ms < click:
             label = f'熟睡 · 第 {int((ms-asleep)//breath)+1} 轮呼吸'
         elif ms < restored:
-            label = '单击惊醒' if cell[1] < 5 else '松开尾巴' if cell[1] < 13 else '撑起身体' if cell[1] < 22 else '安定下来'
+            label = '单击惊醒' if cell[1] < 5 else '尾巴舒展' if cell[1] < 13 else '撑起身体' if cell[1] < 22 else '安定下来'
         else:
             label = '回到待机'
-        panel(canvas, cell, 110, '抱尾入睡与惊醒', label)
+        panel(canvas, cell, 110, '枕尾入睡与惊醒', label)
         if click - 320 <= ms < click + 410:
             # One primary-button release on the hair; the cursor leaves before the one-shot finishes.
             approach = max(0, min(1, (click - 65 - ms) / 255))
