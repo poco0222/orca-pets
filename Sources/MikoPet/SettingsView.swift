@@ -80,6 +80,12 @@ struct SettingsSidebar: View {
     // Use the State type explicitly to keep sidebar selection local across snapshot updates.
     private var selection = State<SettingsPage>(initialValue: .general)
 
+    init(model: SettingsViewModel, thumbnail: CGImage?, onSelect: @escaping (SettingsPage) -> Void) {
+        self.model = model
+        self.thumbnail = thumbnail
+        self.onSelect = onSelect
+    }
+
     var body: some View {
         let state = model.snapshot
         List(selection: Binding<SettingsPage?>(
