@@ -225,6 +225,47 @@ struct SpriteAnimatorTests {
         #expect(animator.displayedState == .jumping && animator.displayedFrameIndex == 0)
     }
 
+    @Test("Standing holds skip their entry on wrap, release immediately and can be interrupted")
+    func standingHolds() throws {
+        let manifest = try loadRepoManifest()
+        for name in [PetStateName.petted, .peeking] {
+            let anim = try #require(manifest.state(for: name))
+            let start = try #require(anim.loopStartFrame)
+            var player = SpriteAnimator(manifest: manifest, initialState: name)
+            for _ in 0..<30 { player.advanceFrame() }
+            #expect(player.frameIndex == start)
+            for _ in start..<30 { player.advanceFrame() }
+            #expect(player.frameIndex == start)
+            player.setState(.idle)
+            #expect(player.state == .idle && player.displayedState == name)
+            #expect(player.displayedFrameIndex == start - 1)
+            let duration = anim.frameDurationsMs[start - 1]
+            #expect(player.currentFrameDurationMs == (name == .petted ? duration / 2 : duration))
+            player.advanceFrame()
+            player.setState(name)
+            #expect(player.displayedFrameIndex == start - 2)
+            player.setState(.idle)
+            player.setState(.waving)
+            #expect(player.displayedState == .waving && player.displayedFrameIndex == 0)
+        }
+    }
+
+    @Test("Leaving the head partway through entry restores idle or the live work cue")
+    func headExitDuringEntry() throws {
+        let manifest = try loadRepoManifest()
+        for exit in [0, 1, 3, 12, 29] {
+            var player = SpriteAnimator(manifest: manifest, initialState: .petted)
+            for _ in 0..<exit { player.advanceFrame() }
+            player.setState(.idle)
+            for _ in 0..<max(0, min(exit - 1, 6)) { player.advanceFrame() }
+            #expect(player.displayedState == .idle && player.displayedFrameIndex == 0)
+            player.setState(.petted)
+            player.advanceFrame()
+            player.setState(.waiting)
+            #expect(player.displayedState == .waiting && player.displayedFrameIndex == 0)
+        }
+    }
+
     @Test("Breaths can wrap with open eyes and later include a short blink")
     func blinkCadence() throws {
         var animator = SpriteAnimator(manifest: try loadRepoManifest())

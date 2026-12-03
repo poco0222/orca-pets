@@ -463,7 +463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             offset.x = walkPaintOffset(walk, cycle: cycle)
         }
         let frameImage = spriteSheet.frame(for: animator.displayedState, index: index)
-        petView.update(frameImage: frameImage, badge: presentation.badge, spriteOffset: offset)
+        petView.update(frameImage: frameImage, state: animator.displayedState, badge: presentation.badge, spriteOffset: offset)
     }
 
     private func scheduleNextFrameIfNeeded() {
@@ -549,6 +549,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 advanceTypingStateIfNeeded()
                 syncPresentation(resetAnimationIfSame: false)
+                petView?.refreshHeadHover()
                 syncIdleCompanion()
             } else {
                 renderCurrentFrame()
@@ -754,8 +755,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleHoverExit() {
-        let onFinalFrame = animator?.isOnLastFrame ?? false
-        if stateController.handleHoverExit(isOnFinalFrame: onFinalFrame) {
+        if stateController.handleHoverExit() {
             advanceTypingStateIfNeeded()
             syncPresentation(resetAnimationIfSame: false)
             syncIdleCompanion()
@@ -1074,7 +1074,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.animator = animator
         }
         panel?.orderOut(nil)
-        petView?.update(frameImage: nil, badge: nil)
+        petView?.update(frameImage: nil, state: .idle, badge: nil)
     }
 
     // MARK: - Menus

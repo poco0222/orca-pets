@@ -21,6 +21,7 @@ final class PetPanel: NSPanel {
         hidesOnDeactivate = false
         isMovable = false
         ignoresMouseEvents = false
+        acceptsMouseMovedEvents = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
     }
 
@@ -45,6 +46,8 @@ final class PetContentView: NSView {
     private var badgeImageCache: [PetBadge: CGImage] = [:]
     private var currentBadge: PetBadge?
 
+    private var hoverImage: CGImage?
+    private var displayedState: PetStateName = .idle
     private var trackingArea: NSTrackingArea?
     private(set) var isTrackingLeftMouse = false
     private var didStartDragging = false
@@ -116,7 +119,7 @@ final class PetContentView: NSView {
         }
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -138,12 +141,14 @@ final class PetContentView: NSView {
         CATransaction.commit()
     }
 
-    func update(frameImage: CGImage?, badge: PetBadge?, spriteOffset: CGPoint = .zero) {
+    func update(frameImage: CGImage?, state: PetStateName, badge: PetBadge?, spriteOffset: CGPoint = .zero) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         spriteLayer.frame = bounds.offsetBy(dx: spriteOffset.x, dy: spriteOffset.y)
         self.spriteOffset = spriteOffset
         spriteLayer.contents = frameImage
+        hoverImage = frameImage
+        displayedState = state
         if currentBadge != badge {
             currentBadge = badge
             if let badge {
@@ -164,7 +169,55 @@ final class PetContentView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        onHoverEnter?()
+        trackHead(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        trackHead(at: convert(event.locationInWindow, from: nil))
+    }
+
+    func refreshHeadHover() {
+        guard let window else { return }
+        trackHead(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    private func trackHead(at point: CGPoint) {
+        guard !isTrackingLeftMouse else { return }
+        let frame = spriteLayer.frame
+        guard frame.contains(point), let image = hoverImage else {
+            onHoverExit?()
+            return
+        }
+        let x = (point.x - frame.minX) / frame.width
+        let y = (frame.maxY - point.y) / frame.height
+        // Coordinates are in the untrimmed sprite cell. Seated poses carry the chin lower.
+        let chin: CGFloat
+        switch displayedState {
+        case .running, .waiting, .review, .failed: chin = 0.625
+        case .sleeping, .startled: chin = 0.59
+        case .sitting, .drinking: chin = 0.565
+        default: chin = 0.52
+        }
+        let dx = (x - 0.48) / 0.28
+        let dy = (y - (chin - 0.22)) / 0.23
+        let ears = y < chin - 0.24 && (0.24...0.65).contains(x)
+        guard y <= chin, (ears || dx * dx + dy * dy < 1),
+              let pixel = image.cropping(to: CGRect(x: floor(x * CGFloat(image.width)),
+                                                    y: floor(y * CGFloat(image.height)), width: 1, height: 1))
+        else {
+            onHoverExit?()
+            return
+        }
+
+        // Test the displayed HEIC's alpha so space between the ears and around the hair stays inert.
+        var rgba = [UInt8](repeating: 0, count: 4)
+        rgba.withUnsafeMutableBytes { bytes -> Void in
+            let ctx = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+            ctx?.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        if rgba[3] >= 128 { onHoverEnter?() } else { onHoverExit?() }
     }
 
     override func mouseExited(with event: NSEvent) {

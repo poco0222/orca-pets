@@ -119,6 +119,6 @@ if __name__ == "__main__":
     parser.add_argument("project", type=Path)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--states", nargs="+", choices=("idle", "running", "waiting", "review", "failed", "running-left", "running-right", "dragged"))
+    parser.add_argument("--states", nargs="+", choices=("idle", "running", "waiting", "review", "failed", "running-left", "running-right", "dragged", "waving", "petted", "stretching", "peeking", "listening"))
     args = parser.parse_args()
     export(args.project, args.manifest, args.output, args.states or ())

@@ -23,7 +23,7 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
   - `miko-fox-animated.png` 同步更新为新版 `idle` 透明 APNG 参考动图。
 - **高清平滑渲染与桌宠专属交互**（`Sources/MikoPet/PetPanel.swift`、`Sources/MikoPetCore/PetStateController.swift`、`Sources/MikoPetCore/IdleCompanionEngine.swift`、`Sources/MikoPet/MikoPetApp.swift`）：
   - `PetContentView` 按清单 `effectiveRenderingMode` 切换 `CALayer` 滤波（`v2` 启用 `.linear` / `.trilinear` 高清平滑渲染，兼容 `v1` `.nearest` 像素模式）。
-  - 拖拽升级为被鼠标拎起悬空踢脚晃荡（`dragged`）；悬停直接触发摸头享受（`petted`，移出即时恢复）；长时间闲置自动抱尾打盹（`sleeping`，零多余定时器唤醒），单击熟睡中的 Miko 触发惊醒小跳（`startled`）；持续工作结束后自动伸懒腰（`stretching`）。
+  - 拖拽升级为被鼠标拎起悬空踢脚晃荡（`dragged`）；头部悬停触发摸头享受（`petted`，移出即时恢复）；长时间闲置自动抱尾打盹（`sleeping`，零多余定时器唤醒），单击熟睡中的 Miko 触发惊醒小跳（`startled`）；持续工作结束后自动伸懒腰（`stretching`）。
   - 新增纯函数确定性闲置陪伴调度器 `IdleCompanionEngine`：在空闲可见期轮播托腮看你、捧杯喝热饮、哼歌摇摆、乖巧坐姿、伸懒腰等日常小剧场；仅在全桌面常驻模式穿插屏内夹紧的轻快散步（`running-right` / `running-left`），吸附 Orca 模式绝不漂移离窗；隐藏、锁屏、休眠与预览模式下零闲置定时器唤醒。
   - 状态栏与右键菜单的 `状态预览 / Preview State` 同步覆盖全部 18 态中英双语标签。
 
@@ -42,7 +42,7 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 - **透明无焦点悬浮窗**（`Sources/MikoPet/PetPanel.swift`）：无标题栏 `.nonactivatingPanel` 悬浮 `NSPanel`，点击/拖拽不抢夺 Orca 或其他应用的键盘焦点；`CALayer` 最近邻插值渲染、禁用帧切换隐式淡入淡出、无强制上下浮动；隐藏时暂停动画帧定时器，在全桌面常驻或 Orca 非前台时零轮询唤醒（仅 `Dock to Orca` 且 Orca 在前台时每 250ms 跟踪窗口几何变化）。
 - **9 态逐帧播放器**（`Sources/MikoPetCore/SpriteAnimator.swift`、`Sources/MikoPet/SpriteSheet.swift`）：启动时一次性校验并裁剪 9 态全部帧，严格按每帧独立 `frameDurationsMs` 调度下一帧，区分循环态与一次性动作态。
 - **完整鼠标交互与状态共存角标**（`Sources/MikoPetCore/PetStateController.swift`）：
-  - 单击挥手（`waving`）、双击跳跃（`jumping`，播完前 5 帧跳跃动作到达与 `idle[0]` 相同的 6 秒静立末帧时无缝回落基础态；完整 6 帧可通过 `Preview State -> jumping` 或持续悬停查看）、悬停反应（带冷却并在移出后平滑结束）、左键 4pt 阈值拖拽奔跑（`running-left` / `running-right` 方向迟滞防抖）、右键 / Control+点击上下文菜单。
+  - 单击挥手（`waving`）、双击跳跃（`jumping`，播完前 5 帧跳跃动作到达与 `idle[0]` 相同的 6 秒静立末帧时无缝回落基础态；完整 6 帧可通过 `Preview State -> jumping` 或持续悬停查看）、头部悬停摸头（移到衣服或窗口外即结束）、左键 4pt 阈值拖拽奔跑（`running-left` / `running-right` 方向迟滞防抖）、右键 / Control+点击上下文菜单。
   - 当基础状态为 `waiting` / `failed` / `review` / `running` 且触发鼠标互动时，右上角自动显示轻量叠加角标（`?` / `!` / `★` / `⋯`），让互动反馈与重要状态同时可见。
 - **L0 零权限展示与 Orca 窗口吸附**（`Sources/MikoPetCore/WindowPlacement.swift`、`Sources/MikoPet/OrcaWindowTracker.swift`）：
   - 默认 **全桌面常驻（`Always on Desktop`）**，支持多屏坐标夹紧、位置持久化与拔屏自动回收。

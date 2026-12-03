@@ -57,3 +57,22 @@ python3 Art/Export/export.py Art/Miko-Walk-Carry.obone Assets/miko-animations.js
 ```bash
 python3 Art/Export/replay.py build/miko-previews
 ```
+
+## 站姿互动
+
+在 OpenBone 打开 `Miko-Standing.obone`。脸、领口、前衣片、袖子、手腕和哼歌的音符都有独立图层。抬臂的袖形可在 `armL`、`armR` 的网格变形轨调整，手掌角度由 `wristL`、`wristR` 控制。托腮时近侧前臂使用 `cupping-forearm`。音符可在 `music-note` 图层隐藏，以便单看承重和节拍。
+
+| 动作 | 时间轴（从 0 计数） | 桌宠触发 |
+| --- | --- | --- |
+| waving | 0–29，收手后结束 | 清醒时单击 |
+| petted | 0–6 迎上来，7–29 循环 | 光标停在头部。移到衣服或窗口外就结束悬停。回待机时短暂倒放进入段，遇到工作状态则直接恢复。 |
+| stretching | 0–29，最高处延长停顿 | 闲置活动或持续工作至少 10 秒后回到空闲 |
+| peeking | 0–9 举手托住脸，10–29 保持接触 | 闲置活动持续 6.5 秒，回待机时放下手 |
+| listening | 0–29 每圈两拍 | 闲置活动持续 7 秒 |
+
+重新导出五张图集和原速预览时，从仓库根目录执行以下命令。预览读取运行时图集，每个 128 pt 单元以 2× 像素输出。单击和鼠标轨迹是离线输入。
+
+```bash
+python3 Art/Export/export.py Art/Miko-Standing.obone Assets/miko-animations.json Assets
+python3 Art/Export/replay_standing.py build/Miko-Standing-128pt.mp4
+```
