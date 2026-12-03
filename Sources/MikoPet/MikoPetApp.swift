@@ -61,7 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let sheet = try SpriteSheet(assets: assets)
             spriteSheet = sheet
             animator = SpriteAnimator(manifest: assets.manifest, initialState: stateController.baseState)
-            sheet.prewarm(states: [.petted, .waving, .dragged])
+            sheet.prewarm(states: preferences.isKeyboardSyncEnabled
+                ? [.running, .petted, .waving]
+                : [.petted, .waving, .dragged])
             setupPetPanel()
             setupEnhancements()
             setupOrcaPolling()
@@ -416,29 +418,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard var animator else { return }
         let presentation = stateController.presentation
         let changed = animator.setState(presentation.animation, resetIfSame: resetAnimationIfSame)
+        let poseChanged = animator.setTypingPose(presentation.manualFrameIndex)
         self.animator = animator
 
-        if changed { stopFrameTimer() }
+        if changed || poseChanged { stopFrameTimer() }
         renderCurrentFrame()
-        if presentation.manualFrameIndex != nil {
-            stopFrameTimer()
-        } else if changed || (isPanelVisible && frameTimer == nil && animator.currentFrameDurationMs != nil) {
-            scheduleNextFrameIfNeeded()
-        }
+        scheduleNextFrameIfNeeded()
     }
 
     private func renderCurrentFrame() {
         guard isPanelVisible, let animator, let spriteSheet, let petView else { return }
         let presentation = stateController.presentation
-        let frameIndex = presentation.manualFrameIndex.map(spriteSheet.manifest.resolvedTypingFrameIndex) ?? animator.frameIndex
-        let frameImage = spriteSheet.frame(for: presentation.animation, index: frameIndex)
+        let frameImage = spriteSheet.frame(for: animator.displayedState, index: animator.displayedFrameIndex)
         petView.update(frameImage: frameImage, badge: presentation.badge)
     }
 
     private func scheduleNextFrameIfNeeded() {
         guard frameTimer == nil else { return }
         guard isPanelVisible, !orcaTracker.isScreenLocked, !orcaTracker.isSystemAsleep,
-              stateController.presentation.manualFrameIndex == nil,
               let animator,
               let durationMs = animator.currentFrameDurationMs
         else {
@@ -465,7 +462,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func advanceAnimationTick() {
         frameTimer = nil
         guard isPanelVisible,
-              stateController.presentation.manualFrameIndex == nil,
               var animator
         else {
             return

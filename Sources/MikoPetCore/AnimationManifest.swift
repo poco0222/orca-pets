@@ -34,6 +34,9 @@ public struct AnimationState: Codable, Equatable, Sendable {
     public let frameWidth: Int?
     public let frameHeight: Int?
     public let typingPoseFrames: [Int]?
+    public let typingRecoilFrames: [Int]?
+    public let workEntryStartFrame: Int?
+    public let idleBlinkStartFrame: Int?
     public let landingHoldFrameIndex: Int?
     public let frames: Int
     public let frameDurationsMs: [Int]
@@ -43,7 +46,8 @@ public struct AnimationState: Codable, Equatable, Sendable {
         row: Int? = nil, sheet: String? = nil, columns: Int? = nil, rows: Int? = nil,
         frameWidth: Int? = nil, frameHeight: Int? = nil,
         frames: Int, frameDurationsMs: [Int], loop: Bool,
-        typingPoseFrames: [Int]? = nil, landingHoldFrameIndex: Int? = nil
+        typingPoseFrames: [Int]? = nil, landingHoldFrameIndex: Int? = nil,
+        typingRecoilFrames: [Int]? = nil, workEntryStartFrame: Int? = nil, idleBlinkStartFrame: Int? = nil
     ) {
         self.sheet = sheet
         self.columns = columns
@@ -51,6 +55,9 @@ public struct AnimationState: Codable, Equatable, Sendable {
         self.frameWidth = frameWidth
         self.frameHeight = frameHeight
         self.typingPoseFrames = typingPoseFrames
+        self.typingRecoilFrames = typingRecoilFrames
+        self.workEntryStartFrame = workEntryStartFrame
+        self.idleBlinkStartFrame = idleBlinkStartFrame
         self.landingHoldFrameIndex = landingHoldFrameIndex
         self.row = row
         self.frames = frames
@@ -121,8 +128,12 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
     }
 
     public func resolvedTypingFrameIndex(forLegacyFrame legacyFrame: Int) -> Int {
+        resolvedTypingFrameIndex(forLegacyFrame: legacyFrame, recoil: false)
+    }
+
+    public func resolvedTypingFrameIndex(forLegacyFrame legacyFrame: Int, recoil: Bool) -> Int {
         guard let running = state(for: .running), running.frames > 0 else { return 0 }
-        if let poses = running.typingPoseFrames, poses.count == 5,
+        if let poses = (recoil ? running.typingRecoilFrames : nil) ?? running.typingPoseFrames, poses.count == 5,
            let slot = [0, 1, 2, 3, 5].firstIndex(of: legacyFrame) {
             return poses[slot]
         }
@@ -235,6 +246,20 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
             if let poses = state.typingPoseFrames,
                poses.count != 5 || !poses.allSatisfy((0..<state.frames).contains) {
                 throw ValidationError.invalidLayout("Invalid typingPoseFrames for '\(stateName)'.")
+            }
+            if let start = state.workEntryStartFrame,
+               stateName != "running" || !state.loop || !(1..<state.frames).contains(start) ||
+               !(state.typingPoseFrames?.allSatisfy { $0 < start } ?? false) {
+                throw ValidationError.invalidLayout("Invalid work entry frames for '\(stateName)'.")
+            }
+            if let recoil = state.typingRecoilFrames,
+               stateName != "running" || state.typingPoseFrames == nil || recoil.count != 5 ||
+               !recoil.allSatisfy((0..<(state.workEntryStartFrame ?? state.frames)).contains) {
+                throw ValidationError.invalidLayout("Invalid typing recoil frames for '\(stateName)'.")
+            }
+            if let start = state.idleBlinkStartFrame,
+               stateName != "idle" || !state.loop || !(1..<state.frames).contains(start) {
+                throw ValidationError.invalidLayout("Invalid idle blink frames for '\(stateName)'.")
             }
             if let hold = state.landingHoldFrameIndex, !(1..<state.frames).contains(hold) {
                 throw ValidationError.invalidLayout("landingHoldFrameIndex for '\(stateName)' must be in 1..<\(state.frames) (got \(hold)).")

@@ -6,6 +6,23 @@ public struct SpriteAnimator: Equatable, Sendable {
     public private(set) var frameIndex: Int
     public private(set) var isFinished: Bool
 
+    // The seated entry occupies the tail of the running sheet. Walk it backwards to stand.
+    private enum WorkTransition: Equatable, Sendable { case sittingDown, standingUp }
+    private var workTransition: WorkTransition?
+    private var typingPose: Int?
+    private var showingRecoil = false
+    private var breathsUntilBlink = 1
+    private var blinkIntervalIndex = 0
+
+    public var displayedState: PetStateName { workTransition == nil ? state : .running }
+
+    public var displayedFrameIndex: Int {
+        if workTransition == nil, let typingPose {
+            return manifest.resolvedTypingFrameIndex(forLegacyFrame: typingPose, recoil: showingRecoil)
+        }
+        return frameIndex
+    }
+
     public init(manifest: AnimationManifest, initialState: PetStateName = .idle) {
         self.manifest = manifest
         self.state = initialState
@@ -14,18 +31,21 @@ public struct SpriteAnimator: Equatable, Sendable {
     }
 
     public var currentAnimation: AnimationState {
-        if let anim = manifest.state(for: state) {
+        if let anim = manifest.state(for: displayedState) {
             return anim
         }
         return AnimationState(row: 0, frames: 1, frameDurationsMs: [1000], loop: true)
     }
 
-    /// Remaining duration in milliseconds for the current frame, or `nil` when a non-looping state has finished.
+    /// Time to the next visual change. A held keyboard pose has no frame deadline.
     public var currentFrameDurationMs: Int? {
         guard !isFinished else { return nil }
         let anim = currentAnimation
-        guard anim.frameDurationsMs.indices.contains(frameIndex) else { return nil }
-        return anim.frameDurationsMs[frameIndex]
+        if workTransition == nil, let typingPose,
+           showingRecoil || displayedFrameIndex == manifest.resolvedTypingFrameIndex(forLegacyFrame: typingPose, recoil: true) {
+            return nil
+        }
+        return anim.frameDurationsMs.indices.contains(displayedFrameIndex) ? anim.frameDurationsMs[displayedFrameIndex] : nil
     }
 
     public var isOnLastFrame: Bool {
@@ -38,10 +58,37 @@ public struct SpriteAnimator: Equatable, Sendable {
         if newState == state && !resetIfSame {
             return false
         }
+        let oldState = state
+        let previousTransition = workTransition
+        let previousIndex = frameIndex
         state = newState
+        workTransition = nil
+        typingPose = nil
+        showingRecoil = false
         frameIndex = 0
+        if let running = manifest.state(for: .running), let start = running.workEntryStartFrame {
+            if oldState == .idle && newState == .running {
+                workTransition = .sittingDown
+                frameIndex = previousTransition == .standingUp ? previousIndex : start
+            } else if oldState == .running && newState == .idle {
+                workTransition = .standingUp
+                frameIndex = previousTransition == .sittingDown ? previousIndex : running.frames - 1
+            }
+        }
         isFinished = false
         return true
+    }
+
+    /// Keep the latest keyboard target during the sit. Its contact gets a full frame before release.
+    @discardableResult
+    public mutating func setTypingPose(_ pose: Int?) -> Bool {
+        guard pose != typingPose else { return false }
+        if pose == nil, workTransition == nil, currentAnimation.typingRecoilFrames != nil {
+            frameIndex = displayedFrameIndex
+        }
+        typingPose = pose
+        showingRecoil = false
+        return workTransition == nil
     }
 
     public enum StepResult: Equatable, Sendable {
@@ -55,7 +102,32 @@ public struct SpriteAnimator: Equatable, Sendable {
     public mutating func advanceFrame() -> StepResult {
         guard !isFinished else { return .unchanged }
         let anim = currentAnimation
-        let frameCount = max(1, anim.frames)
+        if let direction = workTransition, let start = anim.workEntryStartFrame {
+            let next = frameIndex + (direction == .sittingDown ? 1 : -1)
+            if (start..<anim.frames).contains(next) {
+                frameIndex = next
+            } else {
+                workTransition = nil
+                frameIndex = 0
+            }
+            return .frameChanged(displayedFrameIndex)
+        }
+        if typingPose != nil {
+            guard currentFrameDurationMs != nil else { return .unchanged }
+            showingRecoil = true
+            return .frameChanged(displayedFrameIndex)
+        }
+        let frameCount = max(1, anim.workEntryStartFrame ?? anim.frames)
+        if let start = anim.idleBlinkStartFrame, frameIndex + 1 == start {
+            breathsUntilBlink -= 1
+            if breathsUntilBlink > 0 {
+                frameIndex = 0
+                return .frameChanged(0)
+            }
+            let intervals = [2, 3, 2]
+            breathsUntilBlink = intervals[blinkIntervalIndex]
+            blinkIntervalIndex = (blinkIntervalIndex + 1) % intervals.count
+        }
 
         if frameIndex + 1 < frameCount {
             frameIndex += 1
