@@ -1,12 +1,21 @@
 # MikoPet (orca-pets)
 
-MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）**、**M4（可选键盘节奏同步与辅助功能增强 L1 / L2）**、**M5（方案 C 高清角色重塑与 18 态桌宠升级）** 与 **M6（18 态全量 30 帧升级与分状态按需加载）**。
+MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）**、**M4（可选键盘节奏同步与辅助功能增强 L1 / L2）**、**M5（方案 C 高清角色重塑与 18 态桌宠升级）**、**M6（18 态全量 30 帧升级与分状态按需加载）** 与 **M7（OpenBone 全 18 态动作重制与物理/过渡联动）**。
 
 ## 已完成里程碑
 
+### M7 · OpenBone 全 18 态动作重制与物理/过渡联动
+
+- **OpenBone 骨骼工程与全 18 态重导资产**（`Art/*.obone`、`Art/Export/`、`Art/README.md`、`Assets/states/*.heic`、`Assets/miko-animations.json`、`Assets/miko-fox-animated.png`）：
+  - 全部 18 个状态的动作帧统一改由 5 个 OpenBone 骨骼工程（`Miko-Jump.obone`、`Miko-Idle-Work.obone`、`Miko-Walk-Carry.obone`、`Miko-Standing.obone`、`Miko-Rest.obone`）制作并经 `Art/Export/export.py` 导出为 `2304×1920`（6×5 @ `384×384`）透明 HEIC 分态图集（18 态合计约 41 MB）与 `idle` 透明 APNG；移除已不再使用的早期资产生成脚本（`merge_miko_assets.swift`、`build_miko_spritesheet.swift`、`build_miko_30fps_assets.swift`）。
+- **物理驱动运动、分段入场/收势与头部悬停命中**（`Sources/MikoMotion/`、`Sources/MikoPetCore/AnimationManifest.swift`、`Sources/MikoPetCore/DragGrip.swift`、`Sources/MikoPetCore/SpriteAnimator.swift`、`Sources/MikoPet/PetPanel.swift`、`Sources/MikoPet/MikoPetApp.swift`）：
+  - 新增 `MikoMotion` C 运动模块与 `DragGrip` 抓点补偿：`running-left` / `running-right` 拆分为 0–23 格步伐与 24–29 格边缘转身，按窗口横移距离选帧并对齐支撑脚像素；`dragged` 改为以第 14 格为中立悬停位的阻尼弹簧摆动，结合清单 `dragGripOffsets` / `dragPickupOffsets` 反向补偿光标抓点，静止悬停时零多余帧唤醒。
+  - 扩展清单语义字段与 `SpriteAnimator` 过渡：`idle` 支持按呼吸节奏穿插轻眨眼（`idleBlinkStartFrame`）；`running` 支持 24–29 格可逆坐下/起身（`workEntryStartFrame`）与敲键回弹（`typingRecoilFrames`）；`waiting` / `review` / `failed` 首拍承接当前敲键姿态并支持被鼠标互动遮挡后的断点续播；`petted` / `peeking` / `sitting` / `drinking` 区分一次性入场段与循环段（`loopStartFrame`），回待机时平滑倒放收势（`drinking` 先落杯收杯再起身）；`sleeping` 同样区分入睡入场段与呼吸循环段，熟睡中单击经 `startled` 惊醒起身。
+  - `PetContentView` 启用透明通道采样与分姿态头部区域命中，`petted` 仅响应头部悬停（移到衣服或透明区即结束）；熟睡期间悬停不抢占单击惊醒起身（`startled`）。
+
 ### M6 · 18 态全量 30 帧升级与分状态按需加载
 
-- **18 态 × 30 帧高清透明分态资产**（`Assets/states/*.heic`、`Assets/miko-animations.json`、`Scripts/build_miko_30fps_assets.swift`）：
+- **18 态 × 30 帧高清透明分态资产**（`Assets/states/*.heic`、`Assets/miko-animations.json`；原 `Scripts/build_miko_30fps_assets.swift` 已在 M7 移除）：
   - 全部 18 个状态由 4–6 帧升级为 **每态 30 帧（共 540 帧）**：采用 B2 管线先绘制 15 张连贯加密关键帧，再经 macOS 原生 Apple Silicon `VideoToolbox`（`VTOpticalFlowConfiguration` + `VTFrameRateConversionConfiguration`）共享运动场双通道（RGB + Alpha 遮罩）与防重影护栏做小步长 `2×` 补帧。
   - 清单升级至 schema `v3`（完整向后兼容 `v1` / `v2` 单表清单），按状态拆分存储为 `Assets/states/<state>.heic`（`2304×1920`，6×5 @ `384×384` 直通 RGBA8 透明 HEIC，18 态合计仅 `22 MB`），并移除旧版单张大图 `miko-spritesheet.png`；`miko-fox-animated.png` 同步更新为 30 帧透明 `idle` APNG。
 - **按需解码 LRU 缓存、30 FPS 无漂移帧时钟与语义解耦**（`Sources/MikoPetCore/AnimationManifest.swift`、`Sources/MikoPetCore/SpriteAnimator.swift`、`Sources/MikoPetCore/PetStateController.swift`、`Sources/MikoPet/SpriteSheet.swift`、`Sources/MikoPet/MikoPetApp.swift`、`Scripts/build_app.sh`）：
@@ -16,7 +25,7 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 
 ### M5 · 方案 C 高清角色重塑与 18 态桌宠升级
 
-- **全新方案 C 软糯治愈桌宠资产**（`Assets/`、`Scripts/build_miko_spritesheet.swift`）：
+- **全新方案 C 软糯治愈桌宠资产**（`Assets/`；原 `Scripts/build_miko_spritesheet.swift` 已在 M7 移除）：
   - 全面告别早期侧边栏低分辨率像素风，升级为约 2.2 头身暖可可描边赛璐璐高清 Q 版插画，统一双侧薄荷丝带、帽兜、左胸金星徽章、爪印笔记本与蓬松狐尾设定。
   - `miko-spritesheet.png` 升级为 `3072×9216`（6 列 × 18 行，每帧 `512×512` 透明直通 RGBA8，经封闭背景空隙剔除与边缘去晕染处理，深浅壁纸均无白边）。
   - `miko-animations.json` 升级至 schema `v2`，声明 `renderingMode: "smooth"`，保留原有 9 个标准状态键兼容并新增 9 个桌宠专属态（共 18 态）：`dragged`、`petted`、`sleeping`、`startled`、`stretching`、`drinking`、`listening`、`peeking`、`sitting`。
@@ -88,10 +97,10 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 ## 常用命令
 
 ```bash
-# 1. 从 18 态双页加密原画（<NN>_<state>_p1/p2）重建 30 帧透明分态资产、v3 清单与 30 帧 APNG（仅在更新美术素材时运行）
-swift Scripts/build_miko_30fps_assets.swift --source-dir <b2_raw_dir> --format heic
+# 1. 从 Art/*.obone 重新导出分态 HEIC、清单与离线预览（完整依赖与分组命令见 Art/README.md）
+python3 Art/Export/export.py Art/Miko-Idle-Work.obone Assets/miko-animations.json build/miko-art
 
-# 2. 运行单元测试（校验 v1/v2/v3 清单、LRU 缓存、30fps 帧时钟、状态机、闲置陪伴引擎、多屏吸附、Orca 白名单解析、单飞子进程轮询与 M4 键鼠/L1/L2 控制器）
+# 2. 运行单元测试（校验 v1/v2/v3 清单、LRU 缓存、30fps 帧时钟、MikoMotion 步态/摆动、状态过渡、闲置陪伴引擎、多屏吸附、Orca 白名单解析、单飞子进程轮询与 M4 键鼠/L1/L2 控制器）
 swift test
 
 # 3. 构建并打包 dist/MikoPet.app（默认 release；可传 --debug）

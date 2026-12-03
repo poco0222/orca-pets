@@ -5,8 +5,8 @@ extension AnimationState {
     /// Counter-translate the painted surface held by the pointer. Art uses a top-left
     /// origin, while the sprite layer has a bottom-left origin.
     public func gripCompensation(at fraction: CGPoint, frame: Int, size: CGSize) -> CGPoint {
-        guard let data = dragGripOffsets?[frame] else { return .zero }
-        return Self.gripCompensation(in: data, at: fraction, size: size)
+        guard let grids = dragGripOffsets, grids.indices.contains(frame) else { return .zero }
+        return Self.gripCompensation(in: grids[frame], at: fraction, size: size)
     }
 
     public static func gripCompensation(in data: Data, at fraction: CGPoint, size: CGSize) -> CGPoint {

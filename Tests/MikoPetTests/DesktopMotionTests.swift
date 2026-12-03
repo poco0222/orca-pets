@@ -70,5 +70,18 @@ struct DesktopMotionTests {
         let size = CGSize(width: 128, height: 128)
         #expect(state.gripCompensation(at: .zero, frame: 0, size: size) == .zero)
         #expect(state.gripCompensation(at: CGPoint(x: 0.5, y: 1), frame: 0, size: size) == CGPoint(x: -4, y: -2))
+        #expect(state.gripCompensation(at: CGPoint(x: 0.5, y: 1), frame: -1, size: size) == .zero)
+        #expect(state.gripCompensation(at: CGPoint(x: 0.5, y: 1), frame: 1, size: size) == .zero)
+    }
+
+    @Test func turnFrameClampsAtFloatingPointBoundary() {
+        let turnFrameSeconds = 0.173
+        let turnFrames: Int32 = 5
+        let duration = Double(turnFrames) * turnFrameSeconds
+        var w = miko_walk_begin(240, 16, 240, 1, 128, 24)
+        w.turnTime = 0
+        miko_walk_step(&w, nextafter(duration, 0), 26, 16, 240, 128, 24, turnFrames, turnFrameSeconds)
+        #expect(w.turnTime >= 0)
+        #expect(w.frame == 24 + turnFrames - 1)
     }
 }

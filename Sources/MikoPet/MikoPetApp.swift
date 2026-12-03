@@ -424,13 +424,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Animation & State Sync
 
+    private var currentFailurePlaybackID: SpriteAnimator.FailurePlaybackID? {
+        previewStateOverride == nil
+            ? agentTracker.activeFailureAlert.map { .live($0.id) }
+            : previewFailureID
+    }
+
     private func syncPresentation(resetAnimationIfSame: Bool) {
         guard var animator else { return }
         let presentation = stateController.presentation
         let changed = animator.setState(
             presentation.animation, resetIfSame: resetAnimationIfSame, baseState: stateController.baseState,
-            failureAlertID: previewStateOverride == nil
-                ? agentTracker.activeFailureAlert.map { .live($0.id) } : previewFailureID
+            failureAlertID: currentFailurePlaybackID
         )
         let poseChanged = animator.setTypingPose(presentation.manualFrameIndex)
         self.animator = animator
@@ -694,14 +699,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             miko_walk_step(&motion, dt, idleEngine.strollSpeedPointsPerSecond, left, right,
                            Double(currentFrame.width), Int32(cycle), Int32(animation.frames - cycle),
                            Double(animation.frameDurationsMs[cycle]) / 1000)
-            walk = motion
             panel.setFrameOrigin(CGPoint(x: motion.x, y: currentFrame.minY))
             if motion.direction != sign {
                 let next: PetIdleActivity.StrollDirection = motion.direction > 0 ? .right : .left
+                let nextState: PetStateName = next == .right ? .runningRight : .runningLeft
+                if let nextAnim = animator?.manifest.state(for: nextState),
+                   let nextCycle = nextAnim.strollTurnStartFrame {
+                    let turnFrames = nextAnim.frames - nextCycle
+                    let turnSeconds = Double(nextAnim.frameDurationsMs[nextCycle]) / 1000
+                    let pivot = Int(motion.turnTime / turnSeconds)
+                    motion.frame = Int32(nextCycle + min(max(0, pivot), turnFrames - 1))
+                    walk = motion
+                } else {
+                    walk = nil
+                }
                 idleEngine.setStrollDirection(next)
                 stateController.setIdleActivity(.strolling(direction: next))
                 syncPresentation(resetAnimationIfSame: false)
             } else {
+                walk = motion
                 renderCurrentFrame()
             }
             return
@@ -769,17 +785,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let animator, let drag = animator.manifest.state(for: .dragged),
            let maps = drag.dragPickupOffsets?[animator.displayedState.rawValue] {
             let index = maps.count == 1 ? 0 : (walk.map { Int($0.frame) } ?? animator.displayedFrameIndex)
-            // The walk layer may sit a fraction of a point off the panel's pixel origin.
-            let paintX: CGFloat
-            if let walk, let cycle = animator.currentAnimation.strollTurnStartFrame, let panel {
-                paintX = walkPaintOffset(walk, cycle: cycle) / panel.frame.width
-            } else {
-                paintX = 0
+            if maps.indices.contains(index) {
+                // The walk layer may sit a fraction of a point off the panel's pixel origin.
+                let paintX: CGFloat
+                if let walk, let cycle = animator.currentAnimation.strollTurnStartFrame, let panel {
+                    paintX = walkPaintOffset(walk, cycle: cycle) / panel.frame.width
+                } else {
+                    paintX = 0
+                }
+                let source = CGPoint(x: grip.x - paintX, y: grip.y)
+                pickupOffset = AnimationState.gripCompensation(in: maps[index], at: source, size: CGSize(width: 1, height: 1))
+                pickupOffset.x += paintX
+                dragGrip = CGPoint(x: grip.x - pickupOffset.x, y: grip.y + pickupOffset.y)
             }
-            let source = CGPoint(x: grip.x - paintX, y: grip.y)
-            pickupOffset = AnimationState.gripCompensation(in: maps[index], at: source, size: CGSize(width: 1, height: 1))
-            pickupOffset.x += paintX
-            dragGrip = CGPoint(x: grip.x - pickupOffset.x, y: grip.y + pickupOffset.y)
         }
         dragPaintOffset = .zero
         dragPointerOrigin = panel?.frame.origin ?? .zero
@@ -1065,12 +1083,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stateController.cancelIdleActivity()
         if stateController.interaction != nil {
             stateController.cancelTransientInteraction()
-            if var animator {
-                animator.setState(stateController.presentation.animation, resetIfSame: false)
-                self.animator = animator
-            }
-        } else if var animator {
-            animator.setState(stateController.presentation.animation, resetIfSame: false)
+        }
+        if var animator {
+            animator.setState(
+                stateController.presentation.animation,
+                resetIfSame: false,
+                baseState: stateController.baseState,
+                failureAlertID: currentFailurePlaybackID
+            )
             self.animator = animator
         }
         panel?.orderOut(nil)

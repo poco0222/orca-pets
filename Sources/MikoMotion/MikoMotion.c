@@ -43,7 +43,8 @@ void miko_walk_step(MikoWalk *w, double dt, double speed, double left, double ri
         w->turnTime += dt;
         double duration = turnFrames * turnFrameSeconds;
         if (w->turnTime < duration) {
-            w->frame = cycleFrames + (int)(w->turnTime / turnFrameSeconds);
+            int pivot = (int)(w->turnTime / turnFrameSeconds);
+            w->frame = cycleFrames + (pivot < turnFrames ? pivot : turnFrames - 1);
             return;
         }
         dt = w->turnTime - duration;

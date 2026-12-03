@@ -84,8 +84,8 @@ struct SpriteAnimatorTests {
             _ = animator.setState(stateName, resetIfSame: true)
             let expected = try #require(manifest.state(for: stateName))
             #expect(animator.state == stateName)
-            #expect(animator.frameIndex == 0)
-            #expect(animator.currentFrameDurationMs == expected.frameDurationsMs.first)
+            #expect(animator.frameIndex == (expected.dragNeutralFrame ?? 0))
+            #expect(animator.currentFrameDurationMs == (expected.dragNeutralFrame == nil ? expected.frameDurationsMs.first : nil))
         }
     }
 
@@ -141,15 +141,41 @@ struct SpriteAnimatorTests {
             animator.setState(.waiting)
             animator.setState(.failed, resetIfSame: true, failureAlertID: id)
             #expect(animator.frameIndex == 8)
-            #expect(!animator.setState(.failed, failureAlertID: id))
+            let sameFailureReapplied = animator.setState(.failed, failureAlertID: id)
+            #expect(!sameFailureReapplied)
             for _ in 8..<30 { animator.advanceFrame() }
             animator.setState(.petted)
             animator.setState(.failed, failureAlertID: id)
             #expect(animator.isFinished && animator.displayedFrameIndex == 29)
             #expect(animator.currentFrameDurationMs == nil)
         }
-        #expect(animator.setState(.failed, failureAlertID: .live(2)))
+        let nextFailureApplied = animator.setState(.failed, failureAlertID: .live(2))
+        #expect(nextFailureApplied)
         #expect(animator.frameIndex == 0 && !animator.isFinished)
+    }
+
+    @Test("Hiding and restoring a finished failure preserves final frame without replaying")
+    func finishedFailurePreservedAcrossHideRestore() throws {
+        var animator = SpriteAnimator(manifest: try loadRepoManifest())
+        for id in [SpriteAnimator.FailurePlaybackID.preview(UUID()), .live(7)] {
+            animator.setState(.failed, baseState: .failed, failureAlertID: id)
+            for _ in 0..<30 { animator.advanceFrame() }
+            #expect(animator.isFinished && animator.displayedFrameIndex == 29)
+            #expect(animator.currentFrameDurationMs == nil)
+
+            // Matches hidePanel() re-syncing without interaction while keeping baseState and failureAlertID.
+            let changedOnHide = animator.setState(.failed, resetIfSame: false, baseState: .failed, failureAlertID: id)
+            #expect(!changedOnHide)
+            #expect(animator.isFinished && animator.displayedFrameIndex == 29)
+            #expect(animator.currentFrameDurationMs == nil)
+
+            // Matches hidePanel() cancelling a covering hover interaction back to the finished failure.
+            animator.setState(.petted, baseState: .failed, failureAlertID: id)
+            let restoredOnHide = animator.setState(.failed, resetIfSame: false, baseState: .failed, failureAlertID: id)
+            #expect(restoredOnHide)
+            #expect(animator.isFinished && animator.displayedFrameIndex == 29)
+            #expect(animator.currentFrameDurationMs == nil)
+        }
     }
 
     @Test("The first tap sits down, shows the requested contact, recoils, waits, then stands")
@@ -198,7 +224,8 @@ struct SpriteAnimatorTests {
         animator.setTypingPose(typing.registerTap(now: 0.20))
         #expect(animator.displayedFrameIndex == 12)
         #expect(animator.advanceFrame() == .frameChanged(14))
-        #expect(!animator.setTypingPose(typing.registerTap(now: 0.25)))
+        let repeatedTapChanged = animator.setTypingPose(typing.registerTap(now: 0.25))
+        #expect(!repeatedTapChanged)
         #expect(animator.displayedFrameIndex == 14)
         animator.setTypingPose(typing.registerTap(now: 0.30))
         #expect(animator.displayedFrameIndex == 0)
