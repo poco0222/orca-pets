@@ -190,6 +190,11 @@ public struct IdleCompanionEngine: Equatable, Sendable {
         workStartTime = nil
     }
 
+    public static func strollBounds(width: CGFloat, screen: CGRect, inset: CGFloat = 16) -> ClosedRange<CGFloat> {
+        let left = screen.minX + inset
+        return left...max(left, screen.maxX - width - inset)
+    }
+
     public static func stepStrollOrigin(
         currentOrigin: CGPoint,
         size: CGSize,
@@ -199,8 +204,9 @@ public struct IdleCompanionEngine: Equatable, Sendable {
         screenVisibleFrame: CGRect,
         edgeInset: CGFloat = 16
     ) -> (origin: CGPoint, direction: PetIdleActivity.StrollDirection) {
-        let minX = screenVisibleFrame.minX + edgeInset
-        let maxX = max(minX, screenVisibleFrame.maxX - size.width - edgeInset)
+        let bounds = strollBounds(width: size.width, screen: screenVisibleFrame, inset: edgeInset)
+        let minX = bounds.lowerBound
+        let maxX = bounds.upperBound
         let step = CGFloat(max(0, deltaSeconds) * speedPointsPerSecond)
         let rawX = direction == .right ? (currentOrigin.x + step) : (currentOrigin.x - step)
 

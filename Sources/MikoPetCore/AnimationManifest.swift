@@ -34,6 +34,16 @@ public struct AnimationState: Codable, Equatable, Sendable {
     public let frameWidth: Int?
     public let frameHeight: Int?
     public let typingPoseFrames: [Int]?
+    public let typingRecoilFrames: [Int]?
+    public let workEntryStartFrame: Int?
+    public let loopStartFrame: Int?
+    public let holdsPreviousWorkFrame: Bool?
+    public let strollTurnStartFrame: Int?
+    public let dragNeutralFrame: Int?
+    /// Row-major little-endian Int16 x/y displacements in source pixels, sampled on a square grid.
+    public let dragGripOffsets: [Data]?
+    public let dragPickupOffsets: [String: [Data]]?
+    public let idleBlinkStartFrame: Int?
     public let landingHoldFrameIndex: Int?
     public let frames: Int
     public let frameDurationsMs: [Int]
@@ -43,14 +53,27 @@ public struct AnimationState: Codable, Equatable, Sendable {
         row: Int? = nil, sheet: String? = nil, columns: Int? = nil, rows: Int? = nil,
         frameWidth: Int? = nil, frameHeight: Int? = nil,
         frames: Int, frameDurationsMs: [Int], loop: Bool,
-        typingPoseFrames: [Int]? = nil, landingHoldFrameIndex: Int? = nil
+        typingPoseFrames: [Int]? = nil, landingHoldFrameIndex: Int? = nil,
+        typingRecoilFrames: [Int]? = nil, workEntryStartFrame: Int? = nil, idleBlinkStartFrame: Int? = nil,
+        loopStartFrame: Int? = nil, holdsPreviousWorkFrame: Bool? = nil,
+        strollTurnStartFrame: Int? = nil, dragNeutralFrame: Int? = nil, dragGripOffsets: [Data]? = nil,
+        dragPickupOffsets: [String: [Data]]? = nil
     ) {
+        self.strollTurnStartFrame = strollTurnStartFrame
+        self.dragNeutralFrame = dragNeutralFrame
+        self.dragGripOffsets = dragGripOffsets
+        self.dragPickupOffsets = dragPickupOffsets
         self.sheet = sheet
         self.columns = columns
         self.rows = rows
         self.frameWidth = frameWidth
         self.frameHeight = frameHeight
         self.typingPoseFrames = typingPoseFrames
+        self.typingRecoilFrames = typingRecoilFrames
+        self.workEntryStartFrame = workEntryStartFrame
+        self.loopStartFrame = loopStartFrame
+        self.holdsPreviousWorkFrame = holdsPreviousWorkFrame
+        self.idleBlinkStartFrame = idleBlinkStartFrame
         self.landingHoldFrameIndex = landingHoldFrameIndex
         self.row = row
         self.frames = frames
@@ -121,8 +144,12 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
     }
 
     public func resolvedTypingFrameIndex(forLegacyFrame legacyFrame: Int) -> Int {
+        resolvedTypingFrameIndex(forLegacyFrame: legacyFrame, recoil: false)
+    }
+
+    public func resolvedTypingFrameIndex(forLegacyFrame legacyFrame: Int, recoil: Bool) -> Int {
         guard let running = state(for: .running), running.frames > 0 else { return 0 }
-        if let poses = running.typingPoseFrames, poses.count == 5,
+        if let poses = (recoil ? running.typingRecoilFrames : nil) ?? running.typingPoseFrames, poses.count == 5,
            let slot = [0, 1, 2, 3, 5].firstIndex(of: legacyFrame) {
             return poses[slot]
         }
@@ -232,9 +259,47 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
             guard state.frames > 0, state.frames <= capacity else {
                 throw ValidationError.invalidFrameCount(state: stateName, frames: state.frames, maxColumns: capacity)
             }
+            if let first = state.strollTurnStartFrame {
+                guard ["running-left", "running-right"].contains(stateName), (1..<state.frames).contains(first),
+                      Set(state.frameDurationsMs.dropFirst(first)).count == 1 else {
+                    throw ValidationError.invalidLayout("Invalid stroll turn for '\(stateName)'.")
+                }
+            }
+            if state.dragGripOffsets != nil || state.dragNeutralFrame != nil {
+                guard stateName == "dragged", let neutral = state.dragNeutralFrame,
+                      neutral > 0, neutral < state.frames - 1,
+                      let grid = state.dragGripOffsets, grid.count == state.frames,
+                      grid.allSatisfy({ $0.count == 25 * 25 * 4 }) else {
+                    throw ValidationError.invalidLayout("Invalid drag pose map for '\(stateName)'.")
+                }
+            }
+            if let pickup = state.dragPickupOffsets {
+                guard state.dragNeutralFrame != nil, pickup.allSatisfy({ name, maps in
+                    guard let count = states[name]?.frames else { return false }
+                    return (maps.count == 1 || maps.count == count) && maps.allSatisfy { $0.count == 25 * 25 * 4 }
+                }) else { throw ValidationError.invalidLayout("Invalid grip at pickup for '\(stateName)'.") }
+            }
             if let poses = state.typingPoseFrames,
                poses.count != 5 || !poses.allSatisfy((0..<state.frames).contains) {
                 throw ValidationError.invalidLayout("Invalid typingPoseFrames for '\(stateName)'.")
+            }
+            if let start = state.workEntryStartFrame,
+               stateName != "running" || !state.loop || !(1..<state.frames).contains(start) ||
+               !(state.typingPoseFrames?.allSatisfy { $0 < start } ?? false) {
+                throw ValidationError.invalidLayout("Invalid work entry frames for '\(stateName)'.")
+            }
+            if let recoil = state.typingRecoilFrames,
+               stateName != "running" || state.typingPoseFrames == nil || recoil.count != 5 ||
+               !recoil.allSatisfy((0..<(state.workEntryStartFrame ?? state.frames)).contains) {
+                throw ValidationError.invalidLayout("Invalid typing recoil frames for '\(stateName)'.")
+            }
+            if let start = state.loopStartFrame,
+               !state.loop || !(0..<(state.workEntryStartFrame ?? state.frames)).contains(start) {
+                throw ValidationError.invalidLayout("Invalid loop start for '\(stateName)'.")
+            }
+            if let start = state.idleBlinkStartFrame,
+               stateName != "idle" || !state.loop || !(1..<state.frames).contains(start) {
+                throw ValidationError.invalidLayout("Invalid idle blink frames for '\(stateName)'.")
             }
             if let hold = state.landingHoldFrameIndex, !(1..<state.frames).contains(hold) {
                 throw ValidationError.invalidLayout("landingHoldFrameIndex for '\(stateName)' must be in 1..<\(state.frames) (got \(hold)).")

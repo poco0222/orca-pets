@@ -155,6 +155,19 @@ struct PerStateAnimationTests {
         #expect([-1, 1, 2, 3, 5, 9].map(pack().resolvedTypingFrameIndex) == [0, 6, 12, 17, 29, 29])
     }
 
+    @Test func legacyPackHoldsEachKeyUntilTheNextInput() throws {
+        let manifest = pack(running: sheet(poses: [0, 6, 10, 12, 22]))
+        try manifest.validate()
+        var animator = SpriteAnimator(manifest: manifest)
+        animator.setState(.running)
+        animator.setTypingPose(1)
+        #expect(animator.displayedFrameIndex == 6)
+        #expect(animator.currentFrameDurationMs == nil)
+        #expect(animator.advanceFrame() == .unchanged)
+        animator.setTypingPose(nil)
+        #expect(animator.currentFrameDurationMs == 33)
+    }
+
     @Test func explicitLandingHoldTakesPriorityOverFinalFrameDuration() {
         var controller = PetStateController(baseState: .idle)
         controller.handleDoubleClick()

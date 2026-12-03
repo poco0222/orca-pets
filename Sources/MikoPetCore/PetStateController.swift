@@ -75,7 +75,7 @@ public enum PetInteraction: Equatable, Sendable {
 public struct PetStateController: Equatable, Sendable {
     public static let defaultDragThreshold: Double = 4.0
     public static let defaultDirectionDeadzone: Double = 2.0
-    public static let defaultHoverCooldown: TimeInterval = 2.5
+    public static let defaultHoverCooldown: TimeInterval = 0
 
     public private(set) var baseState: PetStateName
     public private(set) var interaction: PetInteraction?
@@ -237,7 +237,8 @@ public struct PetStateController: Equatable, Sendable {
 
     @discardableResult
     public mutating func handleHoverEnter(now: TimeInterval) -> Bool {
-        guard interaction == nil else { return false }
+        // Moving onto a sleeping pet must leave the following mouse-up free to wake her.
+        guard interaction == nil, !isSleeping else { return false }
         if let last = lastHoverTriggerTime, now - last < hoverCooldown {
             return false
         }
