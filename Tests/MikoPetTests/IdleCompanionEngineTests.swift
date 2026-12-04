@@ -159,8 +159,8 @@ struct IdleCompanionEngineTests {
             }
         }
         let day = try gaps(hour: 14), dusk = try gaps(hour: 20), night = try gaps(hour: 2)
-        #expect(day.allSatisfy((16...40).contains))
-        #expect(night.allSatisfy((20...50).contains))
+        #expect(day.allSatisfy { (16...40).contains($0) })
+        #expect(night.allSatisfy { (20...50).contains($0) })
         #expect(dusk == day.map { $0 * 1.125 })
         #expect(night == day.map { $0 * 1.25 })
         #expect(abs(day.reduce(0, +) / Double(day.count) - 28) < 0.5)
