@@ -86,6 +86,19 @@ public struct AppStrings: Equatable, Sendable {
         switch state {
         case .idle:
             return pick(zh: "待机", en: "idle")
+        case .notice: return pick(zh: "起念察觉", en: "notice")
+        case .workIntense: return pick(zh: "高频疾打", en: "work-intense")
+        case .landing: return pick(zh: "松手着陆", en: "landing")
+        case .drowsySit: return pick(zh: "迷糊缓神", en: "drowsy-sit")
+        case .pouting: return pick(zh: "背手赌气", en: "pouting")
+        case .rainShelter: return pick(zh: "撑伞避雨", en: "rain-shelter")
+        case .cheerJump: return pick(zh: "翻盘欢呼", en: "cheer-jump")
+        case .tailGrooming: return pick(zh: "抱尾梳毛", en: "tail-grooming")
+        case .sneakSnack: return pick(zh: "偷吃橡果糖", en: "sneak-snack")
+        case .edgePeekLeft: return pick(zh: "左屏边探头", en: "edge-peek-left")
+        case .edgePeekRight: return pick(zh: "右屏边探头", en: "edge-peek-right")
+        case .tiptoeLeft: return pick(zh: "向左轻步", en: "tiptoe-left")
+        case .tiptoeRight: return pick(zh: "向右轻步", en: "tiptoe-right")
         case .runningRight:
             return pick(zh: "向右散步", en: "running-right")
         case .runningLeft:
@@ -164,6 +177,22 @@ public struct AppStrings: Equatable, Sendable {
         }
     }
 
+    public var audioActivityHint: String { pick(zh: "音频活跃伴听", en: "Audio Activity Hint") }
+    public var companionJournal: String { pick(zh: "陪伴手账", en: "Companion Journal") }
+    public var recordCompanionJournal: String { pick(zh: "记录陪伴手账", en: "Record Companion Journal") }
+    public var clearCompanionJournal: String { pick(zh: "清空陪伴手账", en: "Clear Companion Journal") }
+
+    public func journalStatistics(_ journal: CompanionJournalSnapshot) -> [String] {
+        [
+            pick(zh: "相伴 \(journal.companionDays) 天", en: "Days together: \(journal.companionDays)"),
+            pick(zh: "摸头 \(journal.headPats) 次", en: "Head pats: \(journal.headPats)"),
+            pick(zh: "见证完成稿 \(journal.completionsWitnessed) 次", en: "Completions witnessed: \(journal.completionsWitnessed)"),
+            pick(zh: "见证翻盘 \(journal.comebacksWitnessed) 次", en: "Comebacks witnessed: \(journal.comebacksWitnessed)"),
+            pick(zh: "一起喝茶 \(journal.drinksShared) 次", en: "Drinks shared: \(journal.drinksShared)")
+        ]
+    }
+
+    public var clearGreetingHistory: String { pick(zh: "清空重逢记录", en: "Clear Greeting History") }
     public var keyboardRhythmSync: String { pick(zh: "键盘敲击节奏同步", en: "Keyboard Rhythm Sync") }
     public var enhancedOrcaTracking: String { pick(zh: "辅助功能窗口增强 (AX)", en: "Enhanced Orca Tracking (AX)") }
 
@@ -241,6 +270,8 @@ public struct AppStrings: Equatable, Sendable {
 public enum SettingsText: CaseIterable, Sendable {
     case windowTitle, openSettings, closeWindow, endPreview, general, orca, privacy, animations, hidden
     case appearance, mode, position, language, modeHelp, temporaryHelp, resetHelp
+    case companionDays, headPats, completionsWitnessed, comebacksWitnessed, drinksShared, journalPrivacy
+    case dailyContext, greetingHistory, audioHintHelp
     case sync, current, automaticSync, scope, syncHelp, privacyHelp, enableKeyboard, enableAX, status
     case request, systemSettings, checkAgain, keyboardHelp, axHelp, dockOnlyHelp
     case hiddenHelp, previewHelp, autoHelp, previewing, following, work, interaction, companion
@@ -270,6 +301,17 @@ extension AppStrings {
         case .automaticSync: pick(zh: "自动同步 Orca 状态", en: "Sync Orca Status Automatically")
         case .scope: pick(zh: "监听范围", en: "Workspace Scope")
         case .syncHelp: pick(zh: "仅使用本地工作区的状态元数据，不读取对话、提示词或代码。隐藏、锁屏、休眠及预览期间暂停采样。", en: "Only approved local workspace status metadata is used. Conversations, prompts, and code stay private. Sampling pauses while Miko is hidden, during lock or sleep, and during previews.")
+        case .companionDays: pick(zh: "陪伴天数", en: "Days together")
+        case .headPats: pick(zh: "被摸头次数", en: "Head pats")
+        case .completionsWitnessed: pick(zh: "见证完成稿", en: "Completions witnessed")
+        case .comebacksWitnessed: pick(zh: "见证连败翻盘", en: "Comebacks witnessed")
+        case .drinksShared: pick(zh: "捧杯共饮", en: "Drinks shared")
+        case .journalPrivacy: pick(zh: "手账只在本机保存匿名计数和日期，不记录路径、工作区名、对话或按键内容。",
+                                   en: "The journal stores only anonymous counts and dates on this Mac. Paths, workspace names, conversations, and keystrokes are never recorded.")
+        case .dailyContext: pick(zh: "日常共生与本地记录", en: "Daily Context & Local Records")
+        case .greetingHistory: pick(zh: "重逢记录", en: "Greeting History")
+        case .audioHintHelp: pick(zh: "伴听仅感知系统音频输出是否持续活跃，无需隐私权限，也不录制音频。",
+                                  en: "Miko senses only whether system audio output stays active. This requires no privacy permissions and records no audio.")
         case .privacyHelp: pick(zh: "Miko 默认以 L0 零权限运行。两项增强默认关闭，关闭时不会调用对应的系统接口。MikoPet 从不请求录屏权限。", en: "Miko runs without privacy permissions (L0). Both enhancements are off by default and make no system calls while off. MikoPet never requests Screen Recording.")
         case .enableKeyboard: pick(zh: "启用键盘敲击节奏同步", en: "Enable Keyboard Rhythm Sync")
         case .enableAX: pick(zh: "启用辅助功能窗口增强", en: "Enable Enhanced Window Tracking")

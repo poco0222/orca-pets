@@ -21,7 +21,9 @@ struct SpriteAnimatorTests {
         let manifest = try loadRepoManifest()
         var animator = SpriteAnimator(manifest: manifest, initialState: .idle)
 
-        let expectedDurations = try #require(manifest.state(for: .idle)?.frameDurationsMs)
+        let idle = try #require(manifest.state(for: .idle))
+        let primaryEnd = idle.slices?.values.map(\.startFrame).min() ?? idle.frames
+        let expectedDurations = idle.frameDurationsMs.prefix(primaryEnd)
         #expect(expectedDurations.count == (manifest.state(for: .idle)?.sheet == nil ? 6 : 30))
 
         for index in 0..<expectedDurations.count {
@@ -64,7 +66,7 @@ struct SpriteAnimatorTests {
         }
     }
 
-    @Test("Supports switching across all 18 manifest states and respects resetIfSame")
+    @Test("Supports switching across all declared manifest states and respects resetIfSame")
     func supportsAllStatesAndResetFlag() throws {
         let manifest = try loadRepoManifest()
         var animator = SpriteAnimator(manifest: manifest, initialState: .idle)
@@ -80,12 +82,13 @@ struct SpriteAnimatorTests {
         #expect(resetFrame)
         #expect(animator.frameIndex == 0)
 
-        for stateName in PetStateName.allCases {
-            _ = animator.setState(stateName, resetIfSame: true)
+        for stateName in manifest.declaredSupportedStates {
+            _ = animator.setState(stateName, resetIfSame: true, allowLandingStumble: false)
             let expected = try #require(manifest.state(for: stateName))
             #expect(animator.state == stateName)
-            #expect(animator.frameIndex == (expected.dragNeutralFrame ?? 0))
-            #expect(animator.currentFrameDurationMs == (expected.dragNeutralFrame == nil ? expected.frameDurationsMs.first : nil))
+            let first = expected.dragNeutralFrame ?? expected.slices?["yawn"]?.startFrame ?? 0
+            #expect(animator.frameIndex == first)
+            #expect(animator.currentFrameDurationMs == (expected.dragNeutralFrame == nil ? expected.frameDurationsMs[first] : nil))
         }
     }
 
@@ -312,9 +315,10 @@ struct SpriteAnimatorTests {
         player.setState(pet.presentation.animation)
         let sleep = try #require(manifest.state(for: .sleeping))
         let start = try #require(sleep.loopStartFrame)
+        for _ in 0..<(sleep.slices?["yawn"]?.frames ?? 0) { player.advanceFrame() }
         for _ in 0..<start { player.advanceFrame() }
         for _ in 0..<2 {
-            for frame in start..<sleep.frames {
+            for frame in start..<sleep.primaryFrameCount {
                 #expect(player.frameIndex == frame)
                 player.advanceFrame()
             }
@@ -351,18 +355,34 @@ struct SpriteAnimatorTests {
         }
     }
 
-    @Test("Breaths can wrap with open eyes and later include a short blink")
+    @Test("Seeded blinks span one to five breaths and favor intervals of two or three")
     func blinkCadence() throws {
-        var animator = SpriteAnimator(manifest: try loadRepoManifest())
-        var lengths: [Int] = []
-        for _ in 0..<6 {
-            var frames = 0
-            repeat {
+        let manifest = try loadRepoManifest()
+        func intervals(seed: UInt64, count: Int) -> [Int] {
+            var animator = SpriteAnimator(manifest: manifest, blinkSeed: seed)
+            var gaps: [Int] = []
+            let blinkEntries = Set([27] + (manifest.state(for: .idle)?.slices?.values.map(\.startFrame) ?? []))
+            var breaths = 0
+            // Bound the loop so a missing blink fails the test without hanging it.
+            for _ in 0..<(count * 5 * 30) {
                 animator.advanceFrame()
-                frames += 1
-            } while animator.displayedFrameIndex != 0 && frames <= 30
-            lengths.append(frames)
+                if animator.displayedFrameIndex == 26 { breaths += 1 }
+                if blinkEntries.contains(animator.displayedFrameIndex) {
+                    gaps.append(breaths)
+                    breaths = 0
+                    if gaps.count == count { break }
+                }
+            }
+            return gaps
         }
-        #expect(lengths == [30, 27, 30, 27, 27, 30])
+        let gaps = intervals(seed: 17, count: 2001)
+        #expect(gaps.first == 1 && gaps.count == 2001)
+        #expect(Array(gaps.prefix(50)) == intervals(seed: 17, count: 50))
+        #expect(Array(gaps.prefix(50)) != intervals(seed: 42, count: 50))
+        #expect(Set(gaps) == Set(1...5))
+        for (i, target) in [0.12, 0.34, 0.30, 0.16, 0.08].enumerated() {
+            let frequency = Double(gaps.dropFirst().filter { $0 == i + 1 }.count) / 2000
+            #expect(abs(frequency - target) < 0.04)
+        }
     }
 }

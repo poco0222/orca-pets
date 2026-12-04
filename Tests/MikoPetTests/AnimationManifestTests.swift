@@ -21,7 +21,7 @@ struct AnimationManifestTests {
         let manifestURL = repoAssetsDirectory.appendingPathComponent(AnimationManifest.defaultFilename)
         let manifest = try AnimationManifest.load(from: manifestURL)
 
-        #expect([2, 3].contains(manifest.version))
+        #expect([2, 3, 4].contains(manifest.version))
         #expect(manifest.effectiveRenderingMode == .smooth)
         if manifest.version == 2 {
             #expect(manifest.spritesheet == "miko-spritesheet.png")
@@ -42,7 +42,7 @@ struct AnimationManifestTests {
         let assets = try AssetResolver.loadAssets(overrideDirectory: repoAssetsDirectory)
         let manifest = assets.manifest
         var checked: Set<URL> = []
-        for name in PetStateName.allCases {
+        for name in manifest.declaredSupportedStates {
             let url = try #require(assets.stateSheetURLs[name])
             guard checked.insert(url).inserted else { continue }
             let state = try #require(manifest.state(for: name))
@@ -55,6 +55,46 @@ struct AnimationManifestTests {
                 #expect(image.width == (state.columns ?? 0) * manifest.resolvedFrameWidth(for: name))
                 #expect(image.height == (state.rows ?? 0) * manifest.resolvedFrameHeight(for: name))
             }
+        }
+    }
+
+    @Test("The shipped pack supplies four transparent 128-pixel RGBA badges")
+    func shippedBadges() throws {
+        let assets = try AssetResolver.loadAssets(in: repoAssetsDirectory)
+        #expect([3, 4].contains(assets.manifest.version))
+        #expect(Set(assets.badgeURLs.keys) == Set(PetBadge.allCases))
+        for badge in PetBadge.allCases {
+            #expect(assets.manifest.badges?[badge.rawValue] == "badges/\(badge.rawValue).png")
+            let url = try #require(assets.badgeURLs[badge])
+            let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            #expect(CGImageSourceGetType(source) as String? == "public.png")
+            let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            #expect(image.width == 128 && image.height == 128 && image.bitsPerComponent == 8)
+            #expect([.first, .last, .premultipliedFirst, .premultipliedLast].contains(image.alphaInfo))
+        }
+    }
+
+    @Test("PNG badges require complete chunks, valid checksums and a final IEND")
+    func badgePNGIntegrity() throws {
+        // One RGBA pixel with IHDR, IDAT and IEND. Each slice includes its chunk's CRC.
+        let png = try #require(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgZGL+DwABFAEG1rmmRQAAAABJRU5ErkJggg=="))
+        let signature = png.prefix(8)
+        let header = png[8..<33]
+        let pixels = png[33..<(png.count - 12)]
+        let end = png.suffix(12)
+        #expect(BadgePNG.hasValidChunks(png))
+        var flipped = png
+        flipped[45] ^= 1  // Inside the IDAT payload, leaving its stored CRC intact.
+        let illegalHeader = try #require(Data(base64Encoded: "AAAADUlIRFIAAAABAAAAAQQGAAAA2uUpiA==")) // RGBA, 4-bit, correct CRC.
+        func withChunks(_ chunks: Data...) -> Data { chunks.reduce(signature, +) }
+        let malformed: [Data] = [
+            png.dropFirst(), png.prefix(45), flipped, png.dropLast(12), png + Data([0]),
+            withChunks(header, end), withChunks(pixels, header, end),
+            withChunks(header, header, pixels, end), withChunks(illegalHeader, pixels, end)
+        ]
+        for invalid in malformed {
+            #expect(!BadgePNG.hasValidChunks(invalid))
         }
     }
 
@@ -187,7 +227,7 @@ struct AnimationManifestTests {
 
     private func makeValidStates() -> [String: AnimationState] {
         var dict: [String: AnimationState] = [:]
-        for (idx, state) in PetStateName.allCases.enumerated() {
+        for (idx, state) in PetStateName.coreCases.enumerated() {
             let frames = (state == .idle || state == .jumping || state == .running || state == .waving) ? 6 : 4
             let loop = !(state == .jumping || state == .waving || state == .failed || state == .startled || state == .stretching)
             dict[state.rawValue] = AnimationState(

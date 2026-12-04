@@ -91,6 +91,7 @@ struct SettingsWindowProbe {
                          manuallyHidden: false, temporary: false, scope: .allWorkspaces, syncPaused: false,
                          syncStatus: .paused, baseState: .idle, displayedState: preview ?? .idle, preview: preview,
                          keyboardEnabled: false, keyboardStatus: .off, keyboardPathHint: false,
-                         axEnabled: false, axStatus: .off, axPathHint: false)
+                         axEnabled: false, axStatus: .off, axPathHint: false, audioHintEnabled: true,
+                         hasGreetingHistory: false, journal: .init())
     }
 }

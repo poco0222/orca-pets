@@ -8,9 +8,10 @@ public enum PetPlacementSource: Equatable, Sendable {
 }
 
 extension IdleCompanionEngine {
-    public mutating func notePanelActivity(now: TimeInterval, placement: PetPlacementSource) {
+    public mutating func notePanelActivity(now: TimeInterval, placement: PetPlacementSource,
+                                           context: IdleScheduleContext = .defaultDaytime) {
         guard placement.allowsRuntimeActivity else { return }
-        noteUserOrAgentActivity(now: now)
+        noteUserOrAgentActivity(now: now, context: context)
     }
 }
 
@@ -73,15 +74,16 @@ public struct SettingsPresentation: Equatable, Sendable {
 public enum PreviewGroup: CaseIterable, Sendable {
     case work, interaction, companion
 
-    private static func group(for state: PetStateName) -> Self {
-        switch state {
-        case .idle, .running, .waiting, .review, .failed: .work
-        case .waving, .jumping, .dragged, .petted, .startled: .interaction
-        case .runningLeft, .runningRight, .stretching, .sleeping, .drinking, .listening, .peeking, .sitting: .companion
-        }
-    }
-
     public func states(in manifest: AnimationManifest) -> [PetStateName] {
-        PetStateName.allCases.filter { Self.group(for: $0) == self && manifest.states[$0.rawValue] != nil }
+        let states: [PetStateName] = switch self {
+        case .work:
+            [.idle, .notice, .running, .workIntense, .waiting, .review, .failed, .rainShelter, .cheerJump]
+        case .interaction:
+            [.waving, .jumping, .dragged, .landing, .petted, .startled, .drowsySit, .pouting]
+        case .companion:
+            [.runningLeft, .runningRight, .tiptoeLeft, .tiptoeRight, .stretching, .sleeping, .drinking, .listening,
+             .peeking, .sitting, .tailGrooming, .sneakSnack, .edgePeekLeft, .edgePeekRight]
+        }
+        return states.filter(manifest.hasDeclaredState)
     }
 }

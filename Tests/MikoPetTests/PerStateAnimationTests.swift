@@ -13,14 +13,14 @@ struct PerStateAnimationTests {
     }
 
     private func pack(running: AnimationState? = nil, jump: AnimationState? = nil,
-                      shared: Bool = false) -> AnimationManifest {
-        var states = Dictionary(uniqueKeysWithValues: PetStateName.allCases.map { ($0.rawValue, sheet("states/\($0.rawValue).png")) })
+                      shared: Bool = false, badges: [String: String]? = nil) -> AnimationManifest {
+        var states = Dictionary(uniqueKeysWithValues: PetStateName.coreCases.map { ($0.rawValue, sheet("states/\($0.rawValue).png")) })
         if let running { states["running"] = running }
         if let jump { states["jumping"] = jump }
         if shared { states["waiting"] = AnimationState(row: 0, frames: 1, frameDurationsMs: [200], loop: true) }
         return AnimationManifest(version: 3, spritesheet: shared ? "shared.png" : nil,
                                  frameWidth: 384, frameHeight: 384, columns: shared ? 1 : nil,
-                                 rows: shared ? 1 : nil, states: states)
+                                 rows: shared ? 1 : nil, states: states, badges: badges)
     }
 
     @Test func pureAndMixedSheetsRoundTrip() throws {
@@ -45,6 +45,44 @@ struct PerStateAnimationTests {
         for state in invalid {
             #expect(throws: AnimationManifest.ValidationError.self) { try pack(running: state).validate() }
         }
+    }
+
+    @Test func invalidBadgeDeclarationsAreRejected() {
+        #expect(throws: AnimationManifest.ValidationError.invalidLayout("Unknown badge 'idle'.")) {
+            try pack(badges: ["idle": "badges/idle.png"]).validate()
+        }
+        for path in ["", "  ", "/outside.png", "~user/a", "badges\\a", "badges/\0.png", "../a", "badges/../a"] {
+            #expect(throws: AnimationManifest.ValidationError.self) {
+                try pack(badges: ["review": path]).validate()
+            }
+        }
+    }
+
+    @Test func missingBadgeAndEscapingSymlinkReportTheDeclaredBadge() throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source = temp.appendingPathComponent("pack")
+        try fm.createDirectory(at: source.appendingPathComponent("states"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        let manifest = pack(badges: ["review": "review.png"])
+        try JSONEncoder().encode(manifest).write(to: source.appendingPathComponent(AnimationManifest.defaultFilename))
+        for path in manifest.states.values.compactMap(\.sheet) {
+            try Data().write(to: source.appendingPathComponent(path))
+        }
+        let badge = source.resolvingSymlinksInPath().standardizedFileURL.appendingPathComponent("review.png")
+        let error = AssetResolverError.missingBadgeImage(badge: "review", expectedURL: badge)
+        #expect(throws: error) { try AssetResolver.loadAssets(in: source) }
+        try fm.createDirectory(at: badge, withIntermediateDirectories: false)
+        let directoryURL = badge.deletingLastPathComponent().appendingPathComponent("review.png", isDirectory: true)
+        #expect(throws: AssetResolverError.missingBadgeImage(badge: "review", expectedURL: directoryURL)) {
+            try AssetResolver.loadAssets(in: source)
+        }
+        try fm.removeItem(at: badge)
+        let outside = temp.appendingPathComponent("outside.png")
+        try Data().write(to: outside)
+        try fm.createSymbolicLink(at: badge, withDestinationURL: outside)
+        #expect(throws: error) { try AssetResolver.loadAssets(in: source) }
+        #expect(throws: error) { try AssetResolver.packageAssets(from: source, to: temp.appendingPathComponent("result")) }
     }
 
     @Test func resolverChecksAllFilesAndRejectsEscapingSymlinksWithoutDecoding() throws {
@@ -86,7 +124,8 @@ struct PerStateAnimationTests {
         }
     }
 
-    @Test func packagingCopiesOnlyTheVerifiedManifestAndReferencedSheets() throws {
+    @Test(arguments: [false, true])
+    func packagingCopiesOnlyTheVerifiedManifestAndReferencedSheets(withBadge: Bool) throws {
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let source = temp.appendingPathComponent("pack")
@@ -94,25 +133,30 @@ struct PerStateAnimationTests {
         try fm.createDirectory(at: source.appendingPathComponent("states"), withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: temp) }
 
-        let manifest = pack(shared: true)
+        let badgePath = "badges/review.png"
+        try fm.createDirectory(at: source.appendingPathComponent("badges"), withIntermediateDirectories: true)
+        let manifest = pack(shared: true, badges: withBadge ? ["review": badgePath] : nil)
         let data = try JSONEncoder().encode(manifest)
         let original = source.appendingPathComponent("original.json")
         try data.write(to: original)
         let filename = AnimationManifest.defaultFilename
         try fm.createSymbolicLink(at: source.appendingPathComponent(filename), withDestinationURL: original)
         let sheets = Set(manifest.states.values.compactMap(\.sheet)).union(["shared.png"])
-        for path in sheets.union(["states/idle.heic", "states/.DS_Store", "miko-spritesheet.png"]) {
+        for path in sheets.union([badgePath, "badges/unused.png", "states/idle.heic", "states/.DS_Store", "miko-spritesheet.png"]) {
             try Data(path.utf8).write(to: source.appendingPathComponent(path))
         }
         try AssetResolver.packageAssets(from: source, to: output)
-        #expect(Set(try fm.subpathsOfDirectory(atPath: output.path)) == sheets.union(["states", filename]))
+        let expected = sheets.union(["states", filename]).union(withBadge ? ["badges", badgePath] : [])
+        #expect(Set(try fm.subpathsOfDirectory(atPath: output.path)) == expected)
         try fm.removeItem(at: original)
         #expect(try Data(contentsOf: output.appendingPathComponent(filename)) == data)
-        #expect(try AssetResolver.loadAssets(in: output).manifest == manifest)
+        let packaged = try AssetResolver.loadAssets(in: output)
+        #expect(packaged.manifest == manifest)
+        #expect(packaged.badgeURLs.count == (withBadge ? 1 : 0))
     }
 
     @Test func fourFrameLegacyTypingClampsBurstToLastFrame() throws {
-        let states = Dictionary(uniqueKeysWithValues: PetStateName.allCases.enumerated().map { row, name in
+        let states = Dictionary(uniqueKeysWithValues: PetStateName.coreCases.enumerated().map { row, name in
             (name.rawValue, AnimationState(row: row, frames: 4, frameDurationsMs: [50, 50, 50, 50], loop: true))
         })
         let manifest = AnimationManifest(version: 2, spritesheet: "legacy.png", frameWidth: 512, frameHeight: 512,
@@ -123,13 +167,25 @@ struct PerStateAnimationTests {
 
     @Test func originalNineRowV1AndSixFrameV2PreserveKeyboardRhythm() throws {
         for version in [1, 2] {
-            let names = version == 1 ? Array(PetStateName.allCases.prefix(9)) : PetStateName.allCases
+            let names = version == 1 ? PetStateName.v1CoreCases : PetStateName.coreCases
             let states = Dictionary(uniqueKeysWithValues: names.enumerated().map {
                 ($1.rawValue, AnimationState(row: $0, frames: 6, frameDurationsMs: Array(repeating: 150, count: 6), loop: $1 != .waving))
             })
             let m = AnimationManifest(version: version, spritesheet: "legacy.png", frameWidth: 512, frameHeight: 512,
                                       columns: 6, rows: names.count, states: states)
             try m.validate()
+            let fm = FileManager.default
+            let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let output = temp.appendingPathComponent("output")
+            try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: temp) }
+            try JSONEncoder().encode(m).write(to: temp.appendingPathComponent(AnimationManifest.defaultFilename))
+            try Data().write(to: temp.appendingPathComponent("legacy.png"))
+            #expect(try AssetResolver.loadAssets(in: temp).badgeURLs.isEmpty)
+            try AssetResolver.packageAssets(from: temp, to: output)
+            let legacy = try AssetResolver.loadAssets(in: output)
+            #expect(legacy.manifest == m && legacy.badgeURLs.isEmpty)
+            #expect(Set(try fm.subpathsOfDirectory(atPath: output.path)) == [AnimationManifest.defaultFilename, "legacy.png"])
             #expect(m.effectiveRenderingMode == (version == 1 ? .pixelated : .smooth))
             #expect(m.isLandingHoldFrame(state: .jumping, frameIndex: 5, durationMs: 6000))
             #expect(!m.isLandingHoldFrame(state: .jumping, frameIndex: 4, durationMs: 6000))

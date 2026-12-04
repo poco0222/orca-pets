@@ -88,7 +88,7 @@ struct SettingsPresentationTests {
 
     @Test(arguments: [25.0, 181.0])
     func temporaryInteractionsDoNotAgeTheNextDesktopIdlePeriod(away: TimeInterval) {
-        var engine = IdleCompanionEngine(activityGaps: [24])
+        var engine = IdleCompanionEngine(activityGapRange: 24...24, seed: 3)
         engine.notePanelActivity(now: 0, placement: .normal)
         #expect(engine.nextDeadline(now: 0) == 24)
         engine.reset()
@@ -101,19 +101,28 @@ struct SettingsPresentationTests {
         #expect(engine.advance(now: returned + 24, displayMode: .alwaysOnDesktop) == .peeking)
     }
 
-    @Test(arguments: [1, 2, 3])
-    func previewOnlyOffersDeclaredStates(version: Int) throws {
-        let declared = version == 1 ? Array(PetStateName.allCases.prefix(9)) : PetStateName.allCases
+    @Test(arguments: [(1, 9), (2, 18), (3, 18), (4, 23), (4, 31)])
+    func previewOnlyOffersDeclaredStates(version: Int, count: Int) throws {
+        let declared = Array(PetStateName.allCases.prefix(count))
         var states: [String: AnimationState] = [:]
         for (row, name) in declared.enumerated() {
-            states[name.rawValue] = AnimationState(row: row, frames: 1, frameDurationsMs: [100], loop: true)
+            states[name.rawValue] = AnimationState(row: row, frames: 1, frameDurationsMs: [100], loop: false)
         }
-        states["future-animation"] = AnimationState(row: declared.count, frames: 1, frameDurationsMs: [100], loop: true)
+        states["future-animation"] = AnimationState(row: declared.count, frames: 1, frameDurationsMs: [100], loop: false)
         let manifest = AnimationManifest(version: version, spritesheet: "sprites.png", frameWidth: 32, frameHeight: 32,
                                          columns: 1, rows: states.count, states: states)
         try manifest.validate()
         let listed = PreviewGroup.allCases.flatMap { $0.states(in: manifest) }
         #expect(listed.count == declared.count && Set(listed) == Set(declared))
+        if count == 31 {
+            #expect(PreviewGroup.work.states(in: manifest) ==
+                [.idle, .notice, .running, .workIntense, .waiting, .review, .failed, .rainShelter, .cheerJump])
+            #expect(PreviewGroup.interaction.states(in: manifest) ==
+                [.waving, .jumping, .dragged, .landing, .petted, .startled, .drowsySit, .pouting])
+            #expect(PreviewGroup.companion.states(in: manifest) ==
+                [.runningLeft, .runningRight, .tiptoeLeft, .tiptoeRight, .stretching, .sleeping, .drinking,
+                 .listening, .peeking, .sitting, .tailGrooming, .sneakSnack, .edgePeekLeft, .edgePeekRight])
+        }
         if version == 1 {
             #expect(manifest.state(for: .sleeping) != nil && !listed.contains(.sleeping))
         }

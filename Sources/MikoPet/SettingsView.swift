@@ -20,6 +20,9 @@ struct SettingsSnapshot: Equatable {
     let axEnabled: Bool
     let axStatus: AccessibilityTrackingStatus
     let axPathHint: Bool
+    let audioHintEnabled: Bool
+    let hasGreetingHistory: Bool
+    let journal: CompanionJournalSnapshot
 
     var syncTitle: String {
         strings.syncStatusTitle(syncStatus, isPreview: preview != nil, isPaused: syncPaused)
@@ -31,6 +34,7 @@ enum SettingsCommand {
     case sync(Bool), scope(AgentScope), keyboard(Bool), accessibility(Bool)
     case requestKeyboard, keyboardSettings, checkKeyboard, retryKeyboard
     case requestAX, axSettings, checkAX
+    case audioHint(Bool), clearGreetingHistory, recordJournal(Bool), clearJournal
     case preview(PetStateName), endPreview
 }
 
@@ -176,6 +180,15 @@ struct SettingsDetail: View {
                 }
             }
         }
+        Section {
+            Toggle(strings.recordCompanionJournal, isOn: binding(state.journal.isEnabled, SettingsCommand.recordJournal))
+            LabeledContent(strings[.companionDays], value: state.journal.companionDays, format: .number)
+            LabeledContent(strings[.headPats], value: state.journal.headPats, format: .number)
+            LabeledContent(strings[.completionsWitnessed], value: state.journal.completionsWitnessed, format: .number)
+            LabeledContent(strings[.comebacksWitnessed], value: state.journal.comebacksWitnessed, format: .number)
+            LabeledContent(strings[.drinksShared], value: state.journal.drinksShared, format: .number)
+            Button(strings.clearCompanionJournal) { model.send(.clearJournal) }
+        } header: { Text(strings.companionJournal) } footer: { Text(strings[.journalPrivacy]) }
     }
 
     @ViewBuilder private var orca: some View {
@@ -232,6 +245,13 @@ struct SettingsDetail: View {
             Text(([strings[.axHelp]] + (state.mode == .alwaysOnDesktop ? [strings[.dockOnlyHelp]] : [])
                   + (state.axPathHint ? [strings.accessibilitySettingsPathHint] : [])).joined(separator: "\n"))
         }
+        Section {
+            Toggle(strings.audioActivityHint, isOn: binding(state.audioHintEnabled, SettingsCommand.audioHint))
+            LabeledContent(strings[.greetingHistory]) {
+                Button(strings.clearGreetingHistory) { model.send(.clearGreetingHistory) }
+                    .disabled(!state.hasGreetingHistory)
+            }
+        } header: { Text(strings[.dailyContext]) } footer: { Text(strings[.audioHintHelp]) }
     }
 
     private var keyboardFooter: String {

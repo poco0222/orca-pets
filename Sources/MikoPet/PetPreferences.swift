@@ -11,6 +11,9 @@ final class PetPreferences {
         static let isOrcaSyncPaused = "mikoPet.isOrcaSyncPaused"
         static let isKeyboardSyncEnabled = "mikoPet.isKeyboardSyncEnabled"
         static let isAccessibilityTrackingEnabled = "mikoPet.isAccessibilityTrackingEnabled"
+        static let isAudioHintEnabled = "mikoPet.isAudioHintEnabled"
+        static let lastVisibleTimestamp = "mikoPet.lastVisibleTimestamp"
+        static let lastVisibleDate = "mikoPet.lastVisibleDate"
         static let hasDesktopOrigin = "mikoPet.hasDesktopOrigin"
         static let desktopOriginX = "mikoPet.desktopOriginX"
         static let desktopOriginY = "mikoPet.desktopOriginY"
@@ -101,6 +104,62 @@ final class PetPreferences {
         set {
             defaults.set(newValue, forKey: Key.isAccessibilityTrackingEnabled)
         }
+    }
+
+    var isAudioHintEnabled: Bool {
+        get { defaults.object(forKey: Key.isAudioHintEnabled) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.isAudioHintEnabled) }
+    }
+
+    private static let journalPrefix = "mikoPet.journal."
+    private static let journalCounters: [(String, KeyPath<CompanionJournalSnapshot, Int> & Sendable)] = [
+        ("companionDays", \.companionDays), ("headPats", \.headPats), ("completionsWitnessed", \.completionsWitnessed),
+        ("comebacksWitnessed", \.comebacksWitnessed), ("drinksShared", \.drinksShared)
+    ]
+
+    var isCompanionJournalEnabled: Bool {
+        get { defaults.object(forKey: Self.journalPrefix + "isEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Self.journalPrefix + "isEnabled") }
+    }
+
+    var companionJournal: CompanionJournalSnapshot {
+        func count(_ name: String) -> Int { defaults.integer(forKey: Self.journalPrefix + name) }
+        return .init(isEnabled: isCompanionJournalEnabled, companionDays: count("companionDays"),
+                     lastCountedDayKey: defaults.string(forKey: Self.journalPrefix + "lastCountedDayKey"),
+                     headPats: count("headPats"), completionsWitnessed: count("completionsWitnessed"),
+                     comebacksWitnessed: count("comebacksWitnessed"), drinksShared: count("drinksShared"))
+    }
+
+    func recordJournal(_ update: (inout CompanionJournalSnapshot) -> Void) {
+        guard isCompanionJournalEnabled else { return }
+        let previous = companionJournal
+        var next = previous
+        update(&next)
+        for (name, count) in Self.journalCounters where next[keyPath: count] != previous[keyPath: count] {
+            defaults.set(next[keyPath: count], forKey: Self.journalPrefix + name)
+        }
+        if next.lastCountedDayKey != previous.lastCountedDayKey {
+            defaults.set(next.lastCountedDayKey, forKey: Self.journalPrefix + "lastCountedDayKey")
+        }
+    }
+
+    func clearCompanionJournal() {
+        for (name, _) in Self.journalCounters { defaults.removeObject(forKey: Self.journalPrefix + name) }
+        defaults.removeObject(forKey: Self.journalPrefix + "lastCountedDayKey")
+    }
+
+    var lastVisibleTimestamp: TimeInterval? { defaults.object(forKey: Key.lastVisibleTimestamp) as? Double }
+    var lastVisibleDate: String? { defaults.string(forKey: Key.lastVisibleDate) }
+    var hasGreetingHistory: Bool { lastVisibleTimestamp != nil || lastVisibleDate != nil }
+
+    func recordVisiblePresence(at date: Date, calendar: Calendar = .current) {
+        defaults.set(date.timeIntervalSince1970, forKey: Key.lastVisibleTimestamp)
+        defaults.set(PresenceGreetingEvaluator.localDayKey(for: date, calendar: calendar), forKey: Key.lastVisibleDate)
+    }
+
+    func clearGreetingHistory() {
+        defaults.removeObject(forKey: Key.lastVisibleTimestamp)
+        defaults.removeObject(forKey: Key.lastVisibleDate)
     }
 
     var desktopOrigin: CGPoint? {

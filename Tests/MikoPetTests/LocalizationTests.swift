@@ -22,6 +22,9 @@ struct LocalizationTests {
         let zh = AppStrings(language: .zhHans)
         let en = AppStrings(language: .en)
 
+        #expect(zh.audioActivityHint == "音频活跃伴听" && en.audioActivityHint == "Audio Activity Hint")
+        #expect(zh.clearGreetingHistory == "清空重逢记录" && en.clearGreetingHistory == "Clear Greeting History")
+
         // Language names remain recognizable regardless of currently active UI language.
         #expect(zh.languageOptionTitle(.zhHans) == "简体中文")
         #expect(en.languageOptionTitle(.zhHans) == "简体中文")
