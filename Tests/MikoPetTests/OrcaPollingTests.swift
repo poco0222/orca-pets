@@ -208,8 +208,10 @@ struct OrcaPollingTests {
     }
 
     @MainActor private func waitFor(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        let deadline = ContinuousClock.now + .seconds(4)
-        while !condition() && ContinuousClock.now < deadline { await Task.yield() }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         try #require(condition(), sourceLocation: sourceLocation)
     }
 

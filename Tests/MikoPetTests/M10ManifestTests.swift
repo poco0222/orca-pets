@@ -14,7 +14,7 @@ struct M10ManifestTests {
         .edgePeekLeft: .peeking, .edgePeekRight: .peeking, .tiptoeLeft: .runningLeft, .tiptoeRight: .runningRight
     ]
 
-    @MainActor @Test(arguments: [(1, 9), (2, 18), (3, 18), (4, 23), (4, 31)])
+    @Test(arguments: [(1, 9), (2, 18), (3, 18), (4, 23), (4, 31)])
     func packagingAndMenus(version: Int, count: Int) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -45,19 +45,25 @@ struct M10ManifestTests {
         }
         let output = root.appendingPathComponent("packaged")
         try AssetResolver.packageAssets(from: source, to: output)
-        await Task.yield()
-        let sheet = try SpriteSheet(assets: AssetResolver.loadAssets(in: output))
-        try sheet.verifyDeclaredAssets()
-        let m = sheet.manifest
+        let assets = try AssetResolver.loadAssets(in: output)
+        try SpriteSheet.verifyDeclaredAssets(for: assets)
+        let m = assets.manifest
         #expect(m.version == version && m.declaredSupportedStates == names)
         #expect(Set(PetStateName.optionalV4Cases) == Set(fallbacks.keys))
+        let sheet = try await MainActor.run { try SpriteSheet(assets: assets) }
         for (name, fallback) in fallbacks {
-            await Task.yield()
             let expected = names.contains(name) ? name : names.contains(fallback) ? fallback : .idle
             #expect(m.resolvedStateName(for: name) == expected)
-            #expect(try sheet.loadFrames(for: name).first === sheet.loadFrames(for: expected).first)
+            try await MainActor.run {
+                let first = try sheet.loadFrames(for: name).first
+                let expectedFirst = try sheet.loadFrames(for: expected).first
+                #expect(first === expectedFirst)
+            }
         }
+        try await checkPreviewMenus(sheet: sheet, names: names, count: count)
+    }
 
+    @MainActor private func checkPreviewMenus(sheet: SpriteSheet, names: [PetStateName], count: Int) async throws {
         _ = NSApplication.shared
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -83,7 +89,7 @@ struct M10ManifestTests {
             #expect(menu.item(withTitle: strings[.endPreview]) != nil)
         }
         #expect(prefs.companionJournal == .init())
-        print("Settings previews v\(version) count=\(states.count) \(states.map(\.rawValue).joined(separator: ","))")
+        print("Settings previews v\(sheet.manifest.version) count=\(states.count) \(states.map(\.rawValue).joined(separator: ","))")
     }
 
     @Test func loopAndSliceValidation() throws {
@@ -155,13 +161,25 @@ struct M10ManifestTests {
         #expect(legacy.state(for: state)?.primaryFrameCount == player.currentAnimation.frames)
     }
 
-    @MainActor @Test func renderedHeadProbesAcrossAll31States() async throws {
-        _ = NSApplication.shared
-        let sheet = try SpriteSheet(assets: AssetResolver.loadAssets(in: m10Assets))
-        let panel = M10Panel(contentRect: CGRect(x: 0, y: 0, width: 384, height: 384))
-        let view = PetContentView(frame: CGRect(x: 0, y: 0, width: 384, height: 384))
-        panel.contentView = view
-        view.manifest = sheet.manifest
+    @MainActor private final class HeadProbe {
+        let panel: M10Panel
+        let view: PetContentView
+        var hit = false
+
+        init(manifest: AnimationManifest) {
+            _ = NSApplication.shared
+            let rect = CGRect(x: 0, y: 0, width: 384, height: 384)
+            panel = M10Panel(contentRect: rect)
+            view = PetContentView(frame: rect)
+            panel.contentView = view
+            view.manifest = manifest
+            view.onHoverEnter = { [weak self] in self?.hit = true }
+        }
+    }
+
+    @Test func renderedHeadProbesAcrossAll31States() async throws {
+        let assets = try AssetResolver.loadAssets(in: m10Assets)
+        let probe = await HeadProbe(manifest: assets.manifest)
         // Source-pixel probes on the delivered HEICs, with steady head/ear samples for the authored regions.
         let probes: [(PetStateName, ClosedRange<Int>, [(Int, Int)])] = [
             (.cheerJump, 29...29, [(177,145), (118,72), (222,55)]),
@@ -197,19 +215,20 @@ struct M10ManifestTests {
             (.workIntense, 0...23, [(165,185), (86,134), (217,104)]),
         ]
         #expect(Set(probes.map { $0.0 }) == Set(PetStateName.allCases))
-        var hit = false
-        view.onHoverEnter = { hit = true }
-        for (name, frames, points) in probes {
-            for index in frames {
-                await Task.yield()
-                view.update(frameImage: sheet.frame(for: name, index: index), state: name, badge: nil)
-                for (x, y) in points {
-                    let point = CGPoint(x: Double(x) + 0.5, y: 384 - Double(y) - 0.5)
-                    let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
-                        timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
-                    hit = false
-                    view.mouseMoved(with: event)
-                    #expect(hit, "\(name) frame \(index), pixel \(x),\(y)")
+        for (name, indices, points) in probes {
+            let frames = try SpriteSheet.decodeDeclaredFrames(for: name, assets: assets)
+            try #require(indices.allSatisfy { frames.indices.contains($0) })
+            for index in indices {
+                try await MainActor.run {
+                    probe.view.update(frameImage: frames[index], state: name, badge: nil)
+                    for (x, y) in points {
+                        let point = CGPoint(x: Double(x) + 0.5, y: 384 - Double(y) - 0.5)
+                        let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                            timestamp: 0, windowNumber: probe.panel.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+                        probe.hit = false
+                        probe.view.mouseMoved(with: event)
+                        #expect(probe.hit, "\(name) frame \(index), pixel \(x),\(y)")
+                    }
                 }
             }
         }
