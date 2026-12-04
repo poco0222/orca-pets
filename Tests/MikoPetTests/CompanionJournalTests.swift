@@ -67,6 +67,7 @@ struct CompanionJournalTests {
         let scene = try M10Desktop()
         defer { scene.close() }
         let app = scene.app, prefs = scene.prefs
+        let model = try #require(app.settingsController(on: nil)?.model)
         func send(_ rows: [[String: Any]]) throws {
             scene.clock.now += 1
             app.handlePollEvent(.snapshot(try snapshot(rows)))
@@ -98,6 +99,7 @@ struct CompanionJournalTests {
         scene.refresh()
         #expect(prefs.companionJournal.drinksShared == 1)
         let before = prefs.companionJournal
+        #expect(model.snapshot.journal == before)
         let domain = try #require(scene.defaults.persistentDomain(forName: scene.suite))
         let journalKeys = domain.filter { $0.key.hasPrefix("mikoPet.journal.") }
         #expect(Set(journalKeys.keys.map { String($0.dropFirst("mikoPet.journal.".count)) }) ==
@@ -109,40 +111,95 @@ struct CompanionJournalTests {
         }
 
         for language in [AppLanguage.zhHans, .en] {
-            prefs.language = language
-            let strings = AppStrings(language: language.resolved())
+            model.send(.language(language))
+            let strings = model.snapshot.strings
             let statusMenu = NSMenu()
             app.menuNeedsUpdate(statusMenu)
             for menu in [statusMenu, try #require(scene.view.onRequestContextMenu?())] {
-                let root = try #require(menu.item(withTitle: strings.companionJournal))
-                let journal = try #require(root.submenu)
-                #expect(menu.index(of: root) == menu.indexOfItem(withTitle: strings.clearGreetingHistory) + 1)
+                #expect(menu.items.allSatisfy { $0.submenu == nil })
+                #expect(menu.item(withTitle: strings[.openSettings])?.keyEquivalent == ",")
                 #expect(menu.items.last?.title == strings.quitMikoPet)
-                #expect(journal.items.prefix(5).map(\.title) == strings.journalStatistics(before))
-                #expect(journal.items.prefix(5).allSatisfy { !$0.isEnabled && $0.action == nil })
-                #expect(journal.items[5].isSeparatorItem && journal.items[6].title == strings.recordCompanionJournal)
-                #expect(journal.items[6].state == .on && journal.items[7].title == strings.clearCompanionJournal)
-                #expect(journal.numberOfItems == 8)
             }
         }
-        let menu = NSMenu()
-        app.menuNeedsUpdate(menu)
-        let journal = try #require(menu.item(withTitle: "Companion Journal")?.submenu)
-        journal.performActionForItem(at: 6)
-        #expect(!prefs.isJournalEnabled)
+        model.send(.audioHint(false))
+        #expect(!prefs.isAudioHintEnabled && !model.snapshot.audioHintEnabled)
+        model.send(.recordJournal(false))
+        #expect(!prefs.isCompanionJournalEnabled && !model.snapshot.journal.isEnabled)
         scene.view.onHoverEnter?()
         scene.refresh()
         #expect(prefs.companionJournal.headPats == before.headPats)
-        journal.performActionForItem(at: 7)
+        model.send(.clearJournal)
+        #expect(model.snapshot.journal == .init(isEnabled: false))
         #expect(prefs.companionJournal == .init(isEnabled: false))
         let remaining = try #require(scene.defaults.persistentDomain(forName: scene.suite))
         #expect(remaining.keys.filter { $0.hasPrefix("mikoPet.journal.") } == ["mikoPet.journal.isEnabled"])
-        #expect(prefs.hasGreetingHistory)
+        #expect(prefs.hasGreetingHistory && model.snapshot.hasGreetingHistory)
+        model.send(.clearGreetingHistory)
+        #expect(!prefs.hasGreetingHistory && !model.snapshot.hasGreetingHistory)
     }
 
-    @MainActor @Test func soothingHeadPatIsCountedOnce() throws {
-        let scene = try M10Desktop()
+    @MainActor @Test(arguments: [36, 72])
+    func temporaryCompanionPreservesJournalAndPendingGreeting(hoursAway: Int) throws {
+        let lastVisit = Date().addingTimeInterval(-TimeInterval(hoursAway * 3600))
+        let scene = try M10Desktop(mode: .dockToOrca, lastPresence: lastVisit)
         defer { scene.close() }
+        let app = scene.app, prefs = scene.prefs
+        let model = try #require(app.settingsController(on: nil)?.model)
+        let savedOrigin = CGPoint(x: 306, y: 300)
+        prefs.desktopOrigin = savedOrigin
+        let screen = try #require(scene.screens.first).visibleFrame
+        let anchor = try #require(SettingsWindowAnchor(window: screen.insetBy(dx: 160, dy: 80), screen: screen,
+            appActive: true, windowKey: true, visible: true, onActiveSpace: true))
+        for _ in 0..<2 {
+            app.refreshPlacementAndVisibility(precomputedDockResolution: (.notRunning, scene.screens, .notRunning),
+                                              settingsAnchor: anchor)
+            #expect(model.snapshot.temporary && !scene.view.allowsDragging)
+            #expect(scene.panel.frame == anchor.petFrame(size: scene.panel.frame.size))
+            #expect(scene.view.displayedState == .idle)
+            scene.view.onHoverEnter?()
+            #expect(scene.view.displayedState == .petted)
+            scene.view.onHoverExit?()
+            scene.clock.now += 200
+            app.syncIdleCompanion(advanceNow: true)
+            #expect(model.snapshot.displayedState == .idle)
+            #expect(model.snapshot.journal == .init() && prefs.companionJournal == .init())
+            #expect(prefs.desktopOrigin == savedOrigin && prefs.lastVisibleTimestamp == lastVisit.timeIntervalSince1970)
+            scene.refresh()
+            #expect(app.frameTimer == nil && app.poutingTimer == nil)
+            #expect(prefs.lastVisibleTimestamp == lastVisit.timeIntervalSince1970)
+        }
+        prefs.displayMode = .alwaysOnDesktop
+        scene.refresh()
+        #expect(!model.snapshot.temporary && scene.view.allowsDragging && scene.panel.frame.origin == savedOrigin)
+        #expect(model.snapshot.journal.companionDays == 1 && model.snapshot.journal.headPats == 0)
+        #expect(model.snapshot.displayedState == (hoursAway >= 48 ? .jumping : .stretching))
+        #expect(prefs.lastVisibleTimestamp != lastVisit.timeIntervalSince1970)
+    }
+
+    @MainActor @Test(.serialized, arguments: [PetStateName.edgePeekLeft, .pouting, .jumping])
+    func switchingToWindowSideCancelsLiveActivity(_ activity: PetStateName) throws {
+        let scene = try M10Desktop(lastPresence: activity == .jumping ? Date(timeIntervalSinceNow: -72 * 3600) : Date())
+        defer { scene.close() }
+        if activity == .pouting { try provokePouting(in: scene) }
+        if activity == .edgePeekLeft { scene.drag(to: CGPoint(x: 206, y: 300)) }
+        for _ in 0..<8 where scene.view.displayedState == .notice { try #require(scene.app.frameTimer).fire() }
+        #expect(scene.view.displayedState == activity)
+        let savedOrigin = scene.prefs.desktopOrigin
+        let before = scene.prefs.companionJournal
+        let screen = try #require(scene.screens.first).visibleFrame
+        let anchor = try #require(SettingsWindowAnchor(window: screen.insetBy(dx: 160, dy: 80), screen: screen,
+            appActive: true, windowKey: true, visible: true, onActiveSpace: true))
+        scene.prefs.displayMode = .dockToOrca
+        scene.app.refreshPlacementAndVisibility(precomputedDockResolution: (.notRunning, scene.screens, .notRunning),
+                                                settingsAnchor: anchor)
+        scene.clock.now += 200
+        scene.app.syncIdleCompanion(advanceNow: true)
+        #expect(scene.view.displayedState == .idle && scene.app.poutingTimer == nil && !scene.view.allowsDragging)
+        #expect(scene.panel.frame == anchor.petFrame(size: scene.panel.frame.size))
+        #expect(scene.prefs.desktopOrigin == savedOrigin && scene.prefs.companionJournal == before)
+    }
+
+    @MainActor private func provokePouting(in scene: M10Desktop) throws {
         let point = CGPoint(x: 500, y: 400)
         for _ in 0..<2 {
             scene.view.onDragBegan?(5, .zero, 5)
@@ -151,6 +208,12 @@ struct CompanionJournalTests {
             for _ in 0..<40 where scene.view.displayedState == .landing { try #require(scene.app.frameTimer).fire() }
         }
         #expect(scene.view.displayedState == .pouting)
+    }
+
+    @MainActor @Test func soothingHeadPatIsCountedOnce() throws {
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        try provokePouting(in: scene)
         for _ in 0..<10 { try #require(scene.app.frameTimer).fire() }
         scene.panel.cursor = CGPoint(x: 189.0 / 3, y: 128 - 131.0 / 3)
         scene.view.refreshHeadHover()

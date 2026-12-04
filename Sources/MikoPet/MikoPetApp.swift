@@ -70,7 +70,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var failureDecayTimer: Timer?
 
     private var manuallyHidden = false
-    private var isPanelVisible = false
+    private var placementSource: PetPlacementSource = .hidden
+    private var isPanelVisible: Bool { placementSource != .hidden }
+    private var settingsWindow: SettingsWindowController?
+    private var lastSettingsFrame: CGRect?
+    private var settingsThumbnail: CGImage?
     private var wasOrcaFrontmost = false
     private var lastTrackedOrcaPID: Int32?
     private var lastOrcaWindowFrame: CGRect?
@@ -117,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         recordVisiblePresenceIfNeeded()
-        isPanelVisible = false
+        placementSource = .hidden
         resetGrumpiness()
         resetDirector()
         resetTypingState(syncUI: false)
@@ -155,10 +159,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         item.menu = menu
         statusItem = item
+        installApplicationCommands()
     }
 
     func setupPetPanel(sheet: SpriteSheet, panel: PetPanel? = nil) {
         spriteSheet = sheet
+        settingsThumbnail = SettingsWindowController.thumbnail(from: sheet.frame(for: .idle, index: 0))
         animator = SpriteAnimator(manifest: sheet.manifest, initialState: stateController.baseState,
                                   blinkSeed: UInt64.random(in: 1...UInt64.max))
         let side = preferences.sizePreset.points
@@ -213,6 +219,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setupEnhancements() {
+        keyboardController.onStatusChanged = { [weak self] status in
+            guard let self else { return }
+            if status != .permissionNeeded && status != .unavailable { inputMonitoringSettingsFallbackHint = false }
+            updateSettingsWindow()
+        }
+        accessibilityController.onStatusChanged = { [weak self] status in
+            guard let self else { return }
+            if status != .permissionNeeded { accessibilitySettingsFallbackHint = false }
+            updateSettingsWindow()
+        }
         keyboardController.onTypingTap = { [weak self] in
             self?.handleKeyboardTap()
         }
@@ -277,6 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Orca Agent State Sync
 
     func handlePollEvent(_ event: OrcaStatePoller.PollEvent) {
+        defer { updateSettingsWindow() }
         switch event {
         case .baselineResetRequired:
             agentTracker.resetBaseline(clearState: true)
@@ -316,7 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let baseChanged = oldBase != targetState
         let now = monotonicNow()
         if baseChanged { stateController.setBaseState(targetState) }
-        let isLive = previewStateOverride == nil
+        let isLive = canPresentLiveActivity
         director.noteBaseStateTransition(from: oldBase, to: targetState,
             hasActiveWorking: isLive && agentTracker.activeWorkingWorktreeCount > 0,
             highConcurrencyActive: isLive && agentTracker.isHighConcurrencyActive,
@@ -324,16 +341,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             fromBaselineReset: fromBaselineReset || !isLive, displayMode: preferences.displayMode,
             now: now, canStartIdleSequence: canRunIdleCompanion)
         if baseChanged {
-            idleEngine.noteUserOrAgentActivity(now: now, context: currentIdleScheduleContext(now: now, process: observedProcess))
+            idleEngine.notePanelActivity(now: now, placement: placementSource,
+                                         context: currentIdleScheduleContext(now: now, process: observedProcess))
             stateController.cancelIdleActivity()
         }
         for event in agentTracker.consumeNarrativeEvents() {
-            if isLive {
-                switch event {
-                case .reviewWitnessed: preferences.recordJournal { $0.recordCompletionWitnessed() }
-                case .comebackReview: preferences.recordJournal { $0.recordComebackWitnessed() }
-                default: break
-                }
+            switch event {
+            case .reviewWitnessed: recordJournal { $0.recordCompletionWitnessed() }
+            case .comebackReview: recordJournal { $0.recordComebackWitnessed() }
+            default: break
             }
             director.handleOrcaEvent(event, baseState: targetState, displayMode: preferences.displayMode,
                                      canStartSequence: canPresentDirector, now: now)
@@ -404,7 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             isOrcaRunning: process.isRunning,
             isOrcaFrontmost: process.isFrontmost,
             isOrcaHidden: process.isHidden,
-            isPanelVisible: isPanelVisible,
+            isPanelVisible: placementSource.allowsRuntimeActivity,
             orcaPID: process.pid
         )
         let executableURL = process.isRunning
@@ -417,22 +433,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
     }
 
-    private func syncKeyboardController(process: OrcaProcessStatus) {
+    private func syncKeyboardController(process: OrcaProcessStatus, refreshPermission: Bool = false) {
         let context = KeyboardSyncContext(
             isEnabled: preferences.isKeyboardSyncEnabled,
             isManuallyHidden: manuallyHidden,
-            isPanelVisible: isPanelVisible,
+            isPanelVisible: placementSource.allowsRuntimeActivity,
             isPreviewOverrideActive: previewStateOverride != nil,
             isScreenLocked: orcaTracker.isScreenLocked,
             isSystemAsleep: orcaTracker.isSystemAsleep,
             isOrcaFrontmost: process.isRunning && process.isFrontmost && !process.isHidden,
             orcaPID: process.pid
         )
-        keyboardController.update(context: context)
+        keyboardController.update(context: context, refreshPermission: refreshPermission)
     }
 
     private func handleKeyboardTap() {
-        guard isPanelVisible,
+        guard placementSource.allowsRuntimeActivity,
               previewStateOverride == nil,
               !manuallyHidden,
               !orcaTracker.isScreenLocked,
@@ -546,8 +562,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             allowLandingStumble: previewStateOverride == nil)
         grumpiness.noteSleeping(stateController.isSleeping, now: monotonicNow())
         self.animator = animator
-        if canPresentLiveActivity, previousState != .drinking, animator.state == .drinking {
-            preferences.recordJournal { $0.recordDrinkShared() }
+        if previousState != .drinking, animator.state == .drinking {
+            recordJournal { $0.recordDrinkShared() }
+        }
+        if let previous = settingsWindow?.model.snapshot,
+           previous.displayedState != stateController.presentation.animation || previous.baseState != stateController.baseState {
+            updateSettingsWindow()
         }
 
         if changed { stopFrameTimer() }
@@ -709,7 +729,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func noteIdleActivityAnchor() {
         let now = monotonicNow()
-        idleEngine.noteUserOrAgentActivity(now: now, context: currentIdleScheduleContext(now: now, process: observedProcess))
+        idleEngine.notePanelActivity(now: now, placement: placementSource,
+                                     context: currentIdleScheduleContext(now: now, process: observedProcess))
     }
 
     private func stopDirectorTimer() {
@@ -762,7 +783,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard canRunIdleCompanion else {
             stopIdleBehaviorTimer()
             stopStrollTimer(persistOrigin: stateController.isDragging == false && preferences.displayMode == .alwaysOnDesktop)
-            if !isPanelVisible || previewStateOverride != nil || orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep {
+            if !placementSource.allowsRuntimeActivity || previewStateOverride != nil || orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep {
                 idleEngine.reset()
                 stateController.cancelIdleActivity()
             }
@@ -953,7 +974,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         guard stateController.handleHoverEnter(now: monotonicNow()) else { return }
-        if canPresentLiveActivity { preferences.recordJournal { $0.recordHeadPat() } }
+        recordJournal { $0.recordHeadPat() }
         interruptCompanionForMouse()
         syncPresentation(resetAnimationIfSame: true)
     }
@@ -1176,7 +1197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var canPresentLiveActivity: Bool {
-        isPanelVisible && !manuallyHidden && !orcaTracker.isScreenLocked && !orcaTracker.isSystemAsleep && previewStateOverride == nil
+        placementSource.allowsRuntimeActivity && !manuallyHidden && !orcaTracker.isScreenLocked && !orcaTracker.isSystemAsleep && previewStateOverride == nil
     }
 
     private func noteRoughInterruption(dragging: Bool, shook: Bool = false) {
@@ -1226,8 +1247,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let now = self.monotonicNow()
                 if let outcome = self.grumpiness.advance(now: now) {
                     self.stateController.setPouting(false)
-                    if outcome == .soothed, self.stateController.handleHoverEnter(now: now), self.canPresentLiveActivity {
-                        self.preferences.recordJournal { $0.recordHeadPat() }
+                    if outcome == .soothed, self.stateController.handleHoverEnter(now: now) {
+                        self.recordJournal { $0.recordHeadPat() }
                     }
                     self.noteIdleActivityAnchor()
                     self.syncPresentation(resetAnimationIfSame: false)
@@ -1245,8 +1266,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func refreshPlacementAndVisibility(
         triggerImmediatePollIfEligible: Bool = false,
         fromAccessibilityInvalidation: Bool = false,
+        refreshPermissions: Bool = false,
         spaceChanged: Bool = false,
-        precomputedDockResolution: DockResolution? = nil
+        precomputedDockResolution: DockResolution? = nil,
+        settingsAnchor: SettingsWindowAnchor? = nil
     ) {
         guard let panel else { return }
         isRefreshingPlacement = true
@@ -1299,7 +1322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             isOrcaHidden: process.isHidden,
             orcaPID: process.pid
         )
-        accessibilityController.update(context: axContext)
+        accessibilityController.update(context: axContext, refreshPermission: refreshPermissions)
 
         let shouldPollGeometry = (mode == .dockToOrca) &&
             !manuallyHidden &&
@@ -1346,7 +1369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             !lockedOrAsleep &&
             (mode == .alwaysOnDesktop || (snapshot.isRunning && snapshot.isFrontmost && !snapshot.isHidden && snapshot.frontmostWindowFrame != nil))
         {
-            syncKeyboardController(process: process)
+            syncKeyboardController(process: process, refreshPermission: refreshPermissions)
             syncOrcaPoller(
                 process: process,
                 triggerImmediate: !fromAccessibilityInvalidation && triggerImmediatePollIfEligible
@@ -1355,29 +1378,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let petSize = CGSize(width: preferences.sizePreset.points, height: preferences.sizePreset.points)
-        let decision = WindowPlacement.resolve(
-            mode: mode,
-            manuallyHidden: manuallyHidden,
-            petSize: petSize,
-            savedDesktopOrigin: strollTimer == nil ? preferences.desktopOrigin : panel.frame.origin,
-            orcaDockOffset: preferences.orcaDockOffset,
-            screens: screens,
-            orca: snapshot,
-            screensHaveSeparateSpaces: orcaTracker.screensHaveSeparateSpaces
-        )
-
-        var placedFrame = decision.frame
+        var desktopOrigin = strollTimer == nil ? preferences.desktopOrigin : panel.frame.origin
         if let edge = activeEdgePeek {
-            if mode == .alwaysOnDesktop, canPresentLiveActivity, !lockedOrAsleep, petSize == panel.frame.size,
+            if mode == .alwaysOnDesktop, canPresentLiveActivity, petSize == panel.frame.size,
                animator?.isDisplayingEdgePeek == true,
                WindowPlacement.canMaintainEdgePeek(side: edge.side, flushOrigin: edge.flush, size: petSize, screens: screens) {
-                placedFrame?.origin = edge.flush
+                desktopOrigin = edge.flush
             } else {
                 cancelEdgePeek(screens: screens)
             }
         }
+        let decision = SettingsPresentation.resolve(
+            mode: mode,
+            manuallyHidden: manuallyHidden,
+            suspended: lockedOrAsleep,
+            assetsAvailable: spriteSheet != nil,
+            petSize: petSize,
+            savedDesktopOrigin: desktopOrigin,
+            orcaDockOffset: preferences.orcaDockOffset,
+            screens: screens,
+            orca: snapshot,
+            screensHaveSeparateSpaces: orcaTracker.screensHaveSeparateSpaces,
+            settings: settingsAnchor ?? settingsWindow?.anchor
+        )
 
-        if !lockedOrAsleep, decision.isVisible, let targetFrame = placedFrame {
+        let previousSource = placementSource
+        if previousSource == .normal && decision.source != .normal {
+            recordVisiblePresenceIfNeeded()
+        }
+        placementSource = decision.source
+        petView?.allowsDragging = placementSource != .temporaryBesideSettings
+        if previousSource != placementSource && decision.frame != nil {
+            if placementSource == .temporaryBesideSettings || previousSource == .temporaryBesideSettings {
+                resetPanelActivities()
+                syncPresentation(resetAnimationIfSame: false)
+            } else {
+                petView?.cancelActiveDrag()
+            }
+            if placementSource == .normal { recordVisibleJournalDay() }
+        }
+        if let targetFrame = decision.frame {
             if panel.frame != targetFrame {
                 if stateController.interaction == .landing {
                     stateController.handleAnimationFinished()
@@ -1386,23 +1426,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 panel.setFrame(targetFrame, display: true)
             }
-            if !isPanelVisible {
-                isPanelVisible = true
-                recordVisibleJournalDay()
+            if previousSource == .hidden {
                 panel.orderFrontRegardless()
                 renderCurrentFrame()
                 scheduleNextFrameIfNeeded()
             }
-        } else if isPanelVisible {
+        } else if previousSource != .hidden {
             hidePanel()
         }
 
-        syncKeyboardController(process: process)
+        syncKeyboardController(process: process, refreshPermission: refreshPermissions)
         syncOrcaPoller(
             process: process,
             triggerImmediate: !fromAccessibilityInvalidation && triggerImmediatePollIfEligible
         )
-        if isPanelVisible && pendingPresenceGreetingCheck {
+        if canPresentLiveActivity && pendingPresenceGreetingCheck {
             pendingPresenceGreetingCheck = false
             presenceHistoryClearedInSession = false
             let wallNow = Date()
@@ -1417,22 +1455,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 baseState: stateController.baseState, canStartIdleSequence: canRunIdleCompanion, now: monotonicNow())
         }
         syncIdleCompanion()
+        if previousSource != placementSource { updateSettingsWindow() }
     }
 
     @objc private func recordVisibleJournalDay() {
-        if canPresentLiveActivity { preferences.recordJournal { $0.recordVisibleDay(at: Date()) } }
+        recordJournal { $0.recordVisibleDay(at: Date()) }
+    }
+
+    private func recordJournal(_ update: (inout CompanionJournalSnapshot) -> Void) {
+        guard canPresentLiveActivity else { return }
+        preferences.recordJournal(update)
+        updateSettingsWindow()
     }
 
     private func recordVisiblePresenceIfNeeded() {
-        if isPanelVisible && !presenceHistoryClearedInSession { preferences.recordVisiblePresence(at: Date()) }
+        if placementSource.allowsRuntimeActivity && !presenceHistoryClearedInSession {
+            preferences.recordVisiblePresence(at: Date())
+        }
     }
 
-    private func hidePanel() {
-        recordVisiblePresenceIfNeeded()
-        isPanelVisible = false
+    private func resetPanelActivities() {
         resetGrumpiness()
         resetDirector()
-        stopFrameTimer()
+        activeEdgePeek = nil
+        animator?.cancelEdgePeek()
         stopIdleBehaviorTimer()
         stopStrollTimer(persistOrigin: false)
         idleEngine.reset()
@@ -1441,6 +1487,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dragStartOrcaWindowID = nil
         stateController.cancelIdleActivity()
         stateController.cancelTransientInteraction()
+    }
+
+    private func hidePanel() {
+        stopFrameTimer()
+        resetPanelActivities()
         if var animator {
             stateController.applyPresentation(to: &animator, failureAlertID: currentFailurePlaybackID)
             self.animator = animator
@@ -1455,381 +1506,150 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         AppStrings(language: preferences.language.resolved())
     }
 
-    private func refreshEnhancementStatusesForMenu() {
-        keyboardController.refreshPermissionStatus()
-        accessibilityController.refreshPermissionStatus()
-        if keyboardController.status != .permissionNeeded && keyboardController.status != .unavailable {
-            inputMonitoringSettingsFallbackHint = false
-        }
-        if accessibilityController.status != .permissionNeeded {
-            accessibilitySettingsFallbackHint = false
-        }
+    func applicationDidBecomeActive(_ notification: Notification) { settingsWindow?.focusChanged() }
+    func applicationDidResignActive(_ notification: Notification) { settingsWindow?.focusChanged() }
+
+    private func makeSettingsSnapshot() -> SettingsSnapshot {
+        SettingsSnapshot(strings: currentStrings, language: preferences.language, mode: preferences.displayMode,
+                         size: preferences.sizePreset, manuallyHidden: manuallyHidden,
+                         temporary: placementSource == .temporaryBesideSettings, scope: preferences.agentScope,
+                         syncPaused: preferences.isOrcaSyncPaused, syncStatus: syncStatus,
+                         baseState: stateController.baseState, displayedState: stateController.presentation.animation,
+                         preview: previewStateOverride, keyboardEnabled: preferences.isKeyboardSyncEnabled,
+                         keyboardStatus: keyboardController.status, keyboardPathHint: inputMonitoringSettingsFallbackHint,
+                         axEnabled: preferences.isAccessibilityTrackingEnabled, axStatus: accessibilityController.status,
+                         axPathHint: accessibilitySettingsFallbackHint, audioHintEnabled: preferences.isAudioHintEnabled,
+                         hasGreetingHistory: preferences.hasGreetingHistory, journal: preferences.companionJournal)
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        populateMenu(menu)
+    private func updateSettingsWindow() {
+        guard let settingsWindow else { return }
+        settingsWindow.update(makeSettingsSnapshot())
     }
+
+    @objc private func openSettings(_ sender: NSMenuItem) {
+        let screen = sender.representedObject as? NSScreen ?? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+        settingsController(on: screen)?.present()
+    }
+
+    func settingsController(on screen: NSScreen?) -> SettingsWindowController? {
+        if let settingsWindow { return settingsWindow }
+        guard let sheet = spriteSheet else { return nil }
+        let model = SettingsViewModel(snapshot: makeSettingsSnapshot(), manifest: sheet.manifest) { [weak self] command in
+            self?.performSettingsCommand(command)
+        }
+        let controller = SettingsWindowController(model: model, thumbnail: settingsThumbnail, screen: screen,
+                                                  previousFrame: lastSettingsFrame)
+        controller.onContextChange = { [weak self] focused in
+            self?.refreshPlacementAndVisibility(refreshPermissions: focused)
+        }
+        controller.onMove = { [weak self] in self?.updateTemporaryPetPosition() }
+        controller.onClose = { [weak self] frame in
+            guard let self else { return }
+            lastSettingsFrame = frame
+            settingsWindow = nil
+            if previewStateOverride != nil { selectLiveMode() } else { refreshPlacementAndVisibility() }
+        }
+        settingsWindow = controller
+        return controller
+    }
+
+    private func updateTemporaryPetPosition() {
+        guard placementSource == .temporaryBesideSettings, let panel, let anchor = settingsWindow?.anchor else { return }
+        let origin = anchor.petFrame(size: panel.frame.size).origin
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+    }
+
+    private func commandItem(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        return item
+    }
+
+    private func installApplicationCommands() {
+        let strings = currentStrings
+        let main = NSMenu()
+        let app = NSMenu(title: "MikoPet")
+        main.addItem(withTitle: "MikoPet", action: nil, keyEquivalent: "").submenu = app
+        app.addItem(commandItem(strings[.openSettings], #selector(openSettings(_:)), key: ","))
+        app.addItem(commandItem(strings[.closeWindow], #selector(closeSettings), key: "w"))
+        app.addItem(.separator())
+        app.addItem(commandItem(strings.quitMikoPet, #selector(quitApp), key: "q"))
+        NSApp.mainMenu = main
+    }
+
+    @objc private func closeSettings() { settingsWindow?.window?.performClose(nil) }
+
+    func menuNeedsUpdate(_ menu: NSMenu) { populateMenu(menu) }
 
     private func populateMenu(_ menu: NSMenu) {
         menu.removeAllItems()
         let strings = currentStrings
-
         if let assetErrorDescription {
-            let statusLine = NSMenuItem(title: strings.assetErrorTitle, action: nil, keyEquivalent: "")
-            statusLine.isEnabled = false
-            menu.addItem(statusLine)
-
-            let detailLine = NSMenuItem(title: assetErrorDescription, action: nil, keyEquivalent: "")
-            detailLine.isEnabled = false
-            menu.addItem(detailLine)
-
+            menu.addItem(withTitle: strings.assetErrorTitle, action: nil, keyEquivalent: "").isEnabled = false
+            menu.addItem(withTitle: assetErrorDescription, action: nil, keyEquivalent: "").isEnabled = false
+        } else {
+            let sync = strings.syncStatusTitle(syncStatus, isPreview: previewStateOverride != nil, isPaused: preferences.isOrcaSyncPaused)
+            let title = strings.headerTitle(state: stateController.baseState, syncStatus: sync, displayMode: preferences.displayMode)
+            menu.addItem(withTitle: title, action: nil, keyEquivalent: "").isEnabled = false
+            if previewStateOverride != nil {
+                menu.addItem(commandItem(strings[.endPreview], #selector(selectLiveMode)))
+            }
+            let settings = commandItem(strings[.openSettings], #selector(openSettings(_:)), key: ",")
+            settings.representedObject = menu === statusItem?.menu ? statusItem?.button?.window?.screen : panel?.screen
+            menu.addItem(settings)
             menu.addItem(.separator())
-            addQuitItem(to: menu, strings: strings)
-            return
+            menu.addItem(commandItem(manuallyHidden ? strings.showMiko : strings.hideMiko, #selector(toggleManualVisibility)))
+            menu.addItem(commandItem(preferences.isOrcaSyncPaused ? strings.resumeOrcaSync : strings.pauseOrcaSync,
+                                     #selector(toggleOrcaSyncPaused)))
+            menu.addItem(commandItem(strings.resetPosition, #selector(resetPosition)))
         }
-
-        refreshEnhancementStatusesForMenu()
-
-        let syncLabel = strings.syncStatusTitle(
-            syncStatus,
-            isPreview: previewStateOverride != nil,
-            isPaused: preferences.isOrcaSyncPaused
-        )
-        let header = NSMenuItem(
-            title: strings.headerTitle(
-                state: stateController.baseState,
-                syncStatus: syncLabel,
-                displayMode: preferences.displayMode
-            ),
-            action: nil,
-            keyEquivalent: ""
-        )
-        header.isEnabled = false
-        menu.addItem(header)
-
-        let visibilityItem = NSMenuItem(
-            title: manuallyHidden ? strings.showMiko : strings.hideMiko,
-            action: #selector(toggleManualVisibility),
-            keyEquivalent: ""
-        )
-        visibilityItem.target = self
-        menu.addItem(visibilityItem)
-
         menu.addItem(.separator())
-
-        let allWorkspacesItem = NSMenuItem(
-            title: strings.allWorkspaces,
-            action: #selector(selectAllWorkspaces),
-            keyEquivalent: ""
-        )
-        allWorkspacesItem.target = self
-        allWorkspacesItem.state = preferences.agentScope == .allWorkspaces ? .on : .off
-        menu.addItem(allWorkspacesItem)
-
-        let focusedWorkspaceItem = NSMenuItem(
-            title: strings.focusedWorkspaceOnly,
-            action: #selector(selectFocusedWorkspace),
-            keyEquivalent: ""
-        )
-        focusedWorkspaceItem.target = self
-        focusedWorkspaceItem.state = preferences.agentScope == .focusedWorkspace ? .on : .off
-        menu.addItem(focusedWorkspaceItem)
-
-        let syncToggleItem = NSMenuItem(
-            title: preferences.isOrcaSyncPaused ? strings.resumeOrcaSync : strings.pauseOrcaSync,
-            action: #selector(toggleOrcaSyncPaused),
-            keyEquivalent: ""
-        )
-        syncToggleItem.target = self
-        menu.addItem(syncToggleItem)
-
-        menu.addItem(.separator())
-
-        let alwaysDesktopItem = NSMenuItem(
-            title: strings.alwaysOnDesktop,
-            action: #selector(selectAlwaysOnDesktop),
-            keyEquivalent: ""
-        )
-        alwaysDesktopItem.target = self
-        alwaysDesktopItem.state = preferences.displayMode == .alwaysOnDesktop ? .on : .off
-        menu.addItem(alwaysDesktopItem)
-
-        let dockToOrcaItem = NSMenuItem(
-            title: strings.dockToOrcaAutoHide,
-            action: #selector(selectDockToOrca),
-            keyEquivalent: ""
-        )
-        dockToOrcaItem.target = self
-        dockToOrcaItem.state = preferences.displayMode == .dockToOrca ? .on : .off
-        menu.addItem(dockToOrcaItem)
-
-        let resetPosItem = NSMenuItem(
-            title: strings.resetPosition,
-            action: #selector(resetPosition),
-            keyEquivalent: ""
-        )
-        resetPosItem.target = self
-        menu.addItem(resetPosItem)
-
-        menu.addItem(.separator())
-
-        let optionalRoot = NSMenuItem(title: strings.optionalFeaturesMenuTitle, action: nil, keyEquivalent: "")
-        optionalRoot.submenu = buildOptionalFeaturesMenu(strings: strings)
-        menu.addItem(optionalRoot)
-
-        let sizeRoot = NSMenuItem(title: strings.sizeMenuTitle, action: nil, keyEquivalent: "")
-        let sizeMenu = NSMenu()
-        for preset in PetSizePreset.allCases {
-            let item = NSMenuItem(
-                title: strings.sizePresetTitle(preset),
-                action: #selector(selectSizePreset(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.tag = preset.rawValue
-            item.state = preferences.sizePreset == preset ? .on : .off
-            sizeMenu.addItem(item)
-        }
-        sizeRoot.submenu = sizeMenu
-        menu.addItem(sizeRoot)
-
-        let languageRoot = NSMenuItem(title: strings.languageMenuTitle, action: nil, keyEquivalent: "")
-        let languageMenu = NSMenu()
-        for option in AppLanguage.allCases {
-            let item = NSMenuItem(
-                title: strings.languageOptionTitle(option),
-                action: #selector(selectLanguage(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = option.rawValue
-            item.state = preferences.language == option ? .on : .off
-            languageMenu.addItem(item)
-        }
-        languageRoot.submenu = languageMenu
-        menu.addItem(languageRoot)
-
-        let previewRoot = NSMenuItem(title: strings.previewStateMenuTitle, action: nil, keyEquivalent: "")
-        let previewMenu = NSMenu()
-        let liveItem = NSMenuItem(
-            title: strings.liveAutoFromOrca,
-            action: #selector(selectLiveMode),
-            keyEquivalent: ""
-        )
-        liveItem.target = self
-        liveItem.state = previewStateOverride == nil ? .on : .off
-        previewMenu.addItem(liveItem)
-        previewMenu.addItem(.separator())
-
-        for stateName in spriteSheet?.manifest.declaredSupportedStates ?? PetStateName.coreCases {
-            let item = NSMenuItem(
-                title: strings.stateTitle(stateName),
-                action: #selector(selectPreviewState(_:)),
-                keyEquivalent: ""
-            )
-            item.target = self
-            item.representedObject = stateName.rawValue
-            item.state = previewStateOverride == stateName ? .on : .off
-            previewMenu.addItem(item)
-        }
-        previewRoot.submenu = previewMenu
-        menu.addItem(previewRoot)
-        menu.addItem(.separator())
-        let clearHistory = menu.addItem(withTitle: strings.clearGreetingHistory, action: #selector(clearGreetingHistory), keyEquivalent: "")
-        clearHistory.target = self
-
-        let journalRoot = menu.addItem(withTitle: strings.companionJournal, action: nil, keyEquivalent: "")
-        let journal = NSMenu()
-        for line in strings.journalStatistics(preferences.companionJournal) {
-            journal.addItem(withTitle: line, action: nil, keyEquivalent: "").isEnabled = false
-        }
-        journal.addItem(.separator())
-        let record = journal.addItem(withTitle: strings.recordCompanionJournal, action: #selector(toggleJournal), keyEquivalent: "")
-        record.target = self
-        record.state = preferences.isJournalEnabled ? .on : .off
-        journal.addItem(withTitle: strings.clearCompanionJournal, action: #selector(clearJournal), keyEquivalent: "").target = self
-        journalRoot.submenu = journal
-
-        menu.addItem(.separator())
-        addQuitItem(to: menu, strings: strings)
+        menu.addItem(commandItem(strings.quitMikoPet, #selector(quitApp), key: "q"))
     }
 
-    private func buildOptionalFeaturesMenu(strings: AppStrings) -> NSMenu {
-        let submenu = NSMenu()
-
-        let keyboardToggle = NSMenuItem(
-            title: strings.keyboardRhythmSync,
-            action: #selector(toggleKeyboardSync),
-            keyEquivalent: ""
-        )
-        keyboardToggle.target = self
-        keyboardToggle.state = preferences.isKeyboardSyncEnabled ? .on : .off
-        submenu.addItem(keyboardToggle)
-
-        let keyboardStatusItem = NSMenuItem(
-            title: strings.statusLine(strings.keyboardStatusTitle(keyboardController.status)),
-            action: nil,
-            keyEquivalent: ""
-        )
-        keyboardStatusItem.isEnabled = false
-        submenu.addItem(keyboardStatusItem)
-
-        if preferences.isKeyboardSyncEnabled {
-            switch keyboardController.status {
-            case .permissionNeeded:
-                let requestItem = NSMenuItem(
-                    title: strings.requestInputMonitoringAccess,
-                    action: #selector(requestInputMonitoringPermission),
-                    keyEquivalent: ""
-                )
-                requestItem.target = self
-                submenu.addItem(requestItem)
-
-                let settingsItem = NSMenuItem(
-                    title: strings.openInputMonitoringSettings,
-                    action: #selector(openInputMonitoringSettings),
-                    keyEquivalent: ""
-                )
-                settingsItem.target = self
-                submenu.addItem(settingsItem)
-
-                let reopenHint = NSMenuItem(
-                    title: strings.inputMonitoringReopenHint,
-                    action: nil,
-                    keyEquivalent: ""
-                )
-                reopenHint.isEnabled = false
-                submenu.addItem(reopenHint)
-
-                if inputMonitoringSettingsFallbackHint {
-                    let pathHint = NSMenuItem(
-                        title: strings.inputMonitoringSettingsPathHint,
-                        action: nil,
-                        keyEquivalent: ""
-                    )
-                    pathHint.isEnabled = false
-                    submenu.addItem(pathHint)
-                }
-
-            case .unavailable:
-                let retryItem = NSMenuItem(
-                    title: strings.retryKeyboardRhythmSync,
-                    action: #selector(retryKeyboardSync),
-                    keyEquivalent: ""
-                )
-                retryItem.target = self
-                submenu.addItem(retryItem)
-
-                let settingsItem = NSMenuItem(
-                    title: strings.openInputMonitoringSettings,
-                    action: #selector(openInputMonitoringSettings),
-                    keyEquivalent: ""
-                )
-                settingsItem.target = self
-                submenu.addItem(settingsItem)
-
-                let reopenHint = NSMenuItem(
-                    title: strings.inputMonitoringReopenHint,
-                    action: nil,
-                    keyEquivalent: ""
-                )
-                reopenHint.isEnabled = false
-                submenu.addItem(reopenHint)
-
-                if inputMonitoringSettingsFallbackHint {
-                    let pathHint = NSMenuItem(
-                        title: strings.inputMonitoringSettingsPathHint,
-                        action: nil,
-                        keyEquivalent: ""
-                    )
-                    pathHint.isEnabled = false
-                    submenu.addItem(pathHint)
-                }
-
-            case .off, .standby, .active, .pausedSecureInput:
-                break
+    func performSettingsCommand(_ command: SettingsCommand) {
+        defer { updateSettingsWindow() }
+        switch command {
+        case let .showMiko(show): if show == manuallyHidden { toggleManualVisibility() }
+        case let .mode(mode):
+            if preferences.displayMode != mode {
+                if mode == .dockToOrca { stopStrollTimer(persistOrigin: true) }
+                preferences.displayMode = mode
+                manuallyHidden = false
+                refreshPlacementAndVisibility()
             }
+        case let .size(preset): if preferences.sizePreset != preset { setSizePreset(preset) }
+        case .resetPosition: resetPosition()
+        case let .language(language):
+            preferences.language = language
+            installApplicationCommands()
+        case let .scope(scope): setAgentScope(scope)
+        case let .sync(enabled): if enabled == preferences.isOrcaSyncPaused { toggleOrcaSyncPaused() }
+        case let .keyboard(enabled): if enabled != preferences.isKeyboardSyncEnabled { toggleKeyboardSync() }
+        case let .accessibility(enabled): if enabled != preferences.isAccessibilityTrackingEnabled { toggleAccessibilityTracking() }
+        case let .audioHint(enabled):
+            preferences.isAudioHintEnabled = enabled
+            syncAudioMonitor()
+        case let .recordJournal(enabled):
+            preferences.isCompanionJournalEnabled = enabled
+            if enabled { recordVisibleJournalDay() }
+        case .clearJournal: preferences.clearCompanionJournal()
+        case .clearGreetingHistory: clearGreetingHistory()
+        case .requestKeyboard: keyboardController.requestPermissionAndRefresh()
+        case .requestAX: accessibilityController.requestPermissionAndRefresh()
+        case .keyboardSettings: inputMonitoringSettingsFallbackHint = !PrivacyPermissions.openInputMonitoringSettings()
+        case .axSettings: accessibilitySettingsFallbackHint = !PrivacyPermissions.openAccessibilitySettings()
+        case .checkKeyboard: keyboardController.refreshPermissionStatus()
+        case .checkAX: accessibilityController.refreshPermissionStatus()
+        case .retryKeyboard: keyboardController.retryAfterUnavailable()
+        case let .preview(state):
+            if !manuallyHidden, spriteSheet?.manifest.states[state.rawValue] != nil { selectPreviewState(state) }
+        case .endPreview: if previewStateOverride != nil { selectLiveMode() }
         }
-
-        submenu.addItem(.separator())
-
-        let accessibilityToggle = NSMenuItem(
-            title: strings.enhancedOrcaTracking,
-            action: #selector(toggleAccessibilityTracking),
-            keyEquivalent: ""
-        )
-        accessibilityToggle.target = self
-        accessibilityToggle.state = preferences.isAccessibilityTrackingEnabled ? .on : .off
-        submenu.addItem(accessibilityToggle)
-
-        let accessibilityStatusItem = NSMenuItem(
-            title: strings.statusLine(strings.accessibilityStatusTitle(accessibilityController.status)),
-            action: nil,
-            keyEquivalent: ""
-        )
-        accessibilityStatusItem.isEnabled = false
-        submenu.addItem(accessibilityStatusItem)
-
-        if preferences.isAccessibilityTrackingEnabled && accessibilityController.status == .permissionNeeded {
-            let requestItem = NSMenuItem(
-                title: strings.requestAccessibilityAccess,
-                action: #selector(requestAccessibilityPermission),
-                keyEquivalent: ""
-            )
-            requestItem.target = self
-            submenu.addItem(requestItem)
-
-            let settingsItem = NSMenuItem(
-                title: strings.openAccessibilitySettings,
-                action: #selector(openAccessibilitySettings),
-                keyEquivalent: ""
-            )
-            settingsItem.target = self
-            submenu.addItem(settingsItem)
-
-            if accessibilitySettingsFallbackHint {
-                let pathHint = NSMenuItem(
-                    title: strings.accessibilitySettingsPathHint,
-                    action: nil,
-                    keyEquivalent: ""
-                )
-                pathHint.isEnabled = false
-                submenu.addItem(pathHint)
-            }
-        }
-
-        submenu.addItem(.separator())
-        let audio = submenu.addItem(withTitle: strings.audioActivityHint, action: #selector(toggleAudioHint), keyEquivalent: "")
-        audio.target = self
-        audio.state = preferences.isAudioHintEnabled ? .on : .off
-        return submenu
     }
 
-    private func addQuitItem(to menu: NSMenu, strings: AppStrings) {
-        let quitItem = NSMenuItem(
-            title: strings.quitMikoPet,
-            action: #selector(quitApp),
-            keyEquivalent: "q"
-        )
-        quitItem.target = self
-        menu.addItem(quitItem)
-    }
-
-    // MARK: - Menu Actions
-
-    @objc private func toggleAudioHint() {
-        preferences.isAudioHintEnabled.toggle()
-        syncAudioMonitor()
-    }
-
-    @objc private func toggleJournal() {
-        preferences.isJournalEnabled.toggle()
-        recordVisibleJournalDay()
-    }
-
-    @objc private func clearJournal() { preferences.clearCompanionJournal() }
-
-    @objc private func clearGreetingHistory() {
+    private func clearGreetingHistory() {
         preferences.clearGreetingHistory()
         presenceHistoryClearedInSession = true
         pendingPresenceGreetingCheck = false
@@ -1838,14 +1658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleManualVisibility() {
         manuallyHidden.toggle()
         refreshPlacementAndVisibility()
-    }
-
-    @objc private func selectAllWorkspaces() {
-        setAgentScope(.allWorkspaces)
-    }
-
-    @objc private func selectFocusedWorkspace() {
-        setAgentScope(.focusedWorkspace)
+        updateSettingsWindow()
     }
 
     private func setAgentScope(_ scope: AgentScope) {
@@ -1860,19 +1673,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleOrcaSyncPaused() {
         preferences.isOrcaSyncPaused.toggle()
         refreshPlacementAndVisibility(triggerImmediatePollIfEligible: !preferences.isOrcaSyncPaused)
-    }
-
-    @objc private func selectAlwaysOnDesktop() {
-        preferences.displayMode = .alwaysOnDesktop
-        manuallyHidden = false
-        refreshPlacementAndVisibility()
-    }
-
-    @objc private func selectDockToOrca() {
-        stopStrollTimer(persistOrigin: true)
-        preferences.displayMode = .dockToOrca
-        manuallyHidden = false
-        refreshPlacementAndVisibility()
+        updateSettingsWindow()
     }
 
     @objc private func resetPosition() {
@@ -1890,8 +1691,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshPlacementAndVisibility()
     }
 
-    @objc private func selectSizePreset(_ sender: NSMenuItem) {
-        guard let preset = PetSizePreset(rawValue: sender.tag) else { return }
+    private func setSizePreset(_ preset: PetSizePreset) {
         cancelEdgePeek()
         stopStrollTimer(persistOrigin: true)
         let oldSide = preferences.sizePreset.points
@@ -1905,16 +1705,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshPlacementAndVisibility()
     }
 
-    @objc private func selectLanguage(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let language = AppLanguage(rawValue: raw)
-        else {
-            return
-        }
-        preferences.language = language
-    }
-
-    @objc private func toggleKeyboardSync() {
+    private func toggleKeyboardSync() {
         preferences.isKeyboardSyncEnabled.toggle()
         inputMonitoringSettingsFallbackHint = false
         if !preferences.isKeyboardSyncEnabled {
@@ -1928,20 +1719,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func requestInputMonitoringPermission() {
-        keyboardController.requestPermissionAndRefresh()
-    }
-
-    @objc private func openInputMonitoringSettings() {
-        let openedDeepLink = PrivacyPermissions.openInputMonitoringSettings()
-        inputMonitoringSettingsFallbackHint = !openedDeepLink
-    }
-
-    @objc private func retryKeyboardSync() {
-        keyboardController.retryAfterUnavailable()
-    }
-
-    @objc private func toggleAccessibilityTracking() {
+    private func toggleAccessibilityTracking() {
         preferences.isAccessibilityTrackingEnabled.toggle()
         accessibilitySettingsFallbackHint = false
         refreshPlacementAndVisibility()
@@ -1950,18 +1728,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func requestAccessibilityPermission() {
-        accessibilityController.requestPermissionAndRefresh()
-    }
-
-    @objc private func openAccessibilitySettings() {
-        let openedDeepLink = PrivacyPermissions.openAccessibilitySettings()
-        accessibilitySettingsFallbackHint = !openedDeepLink
-    }
-
     @objc private func selectLiveMode() {
+        guard previewStateOverride != nil else { return }
+        defer { updateSettingsWindow() }
         cancelEdgePeek()
         previewStateOverride = nil
+        previewFailureID = nil
         recordVisibleJournalDay()
         resetDirector()
         stopIdleBehaviorTimer()
@@ -1974,12 +1746,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshPlacementAndVisibility(triggerImmediatePollIfEligible: true)
     }
 
-    @objc private func selectPreviewState(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let state = PetStateName(rawValue: raw)
-        else {
-            return
-        }
+    private func selectPreviewState(_ state: PetStateName) {
         cancelEdgePeek()
         previewStateOverride = state
         resetGrumpiness()

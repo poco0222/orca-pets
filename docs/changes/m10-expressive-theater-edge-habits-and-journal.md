@@ -64,3 +64,5 @@
     1. **≥3 名观察者 `128 pt` `0.5 s` 剪影盲辨验收**：审片原尺寸盲辨卡已生成于 `build/m10-art-preview/128pt-silhouette-blindtest-1x.png` 与 `128pt-silhouette-blindtest-2x.png`（答案索引见 `build/m10-art-preview/phase-a.md` 末行）；
     2. **真人 10 分钟 Orca 前台专注编码/审阅 Diff 主观体验**（物理多屏实体侧 Dock / 外沿拖拽手感一并抽检）；
     3. 本地离线导出与验证目录 `build/`、`Art/Export/node_modules/` 与 `dist/` 按 `.gitignore` 规则不纳入 Git 提交。
+
+2026-12-04 与 [PR #4 原生设置窗口](./settings-window.md) 整合后，陪伴手账位于「常规外观」，音频伴听和重逢记录位于「隐私与增强」，五类包的动作预览分别列出 9 / 18 / 18 / 23 / 31 态。窗旁试玩不计入手账或重逢。合并自检通过 198 项测试、AppKit 窗口探针、五包双 CLI、7 类坏包拒收及 Release 严格验签，原始日志位于 `build/m10-merge-verify/`。

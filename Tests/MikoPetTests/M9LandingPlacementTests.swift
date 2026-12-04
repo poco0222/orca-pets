@@ -101,9 +101,7 @@ struct M9LandingPlacementTests {
         #expect(view.displayedState == .landing)
         let desktopRight = panel.frame.maxX
         panel.statesBeforeMoving = []
-        let item = NSMenuItem()
-        item.tag = PetSizePreset.small.rawValue
-        #expect(NSApplication.shared.sendAction(NSSelectorFromString("selectSizePreset:"), to: app, from: item))
+        app.performSettingsCommand(.size(.small))
         #expect(panel.statesBeforeMoving == [.idle] && panel.frame.maxX == desktopRight)
         #expect(panel.frame.minY == landingPoint.y && prefs.desktopOrigin == panel.frame.origin)
         #expect(prefs.orcaDockOffset == savedOffset)

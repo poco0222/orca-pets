@@ -72,9 +72,11 @@ public final class KeyboardSyncController {
         self.currentFrontmostPID = currentFrontmostPID
     }
 
-    public func update(context newContext: KeyboardSyncContext) {
+    public func update(context newContext: KeyboardSyncContext, refreshPermission: Bool = false) {
         guard context != newContext else {
-            if status == .standby, let pid = context.eligiblePID, currentFrontmostPID() == pid {
+            if refreshPermission {
+                refreshPermissionStatus()
+            } else if status == .standby, let pid = context.eligiblePID, currentFrontmostPID() == pid {
                 refreshPermissionStatus()
             }
             return
@@ -294,10 +296,10 @@ public final class AccessibilityTrackingController {
         self.now = now
     }
 
-    public func update(context newContext: AccessibilityTrackingContext) {
+    public func update(context newContext: AccessibilityTrackingContext, refreshPermission: Bool = false) {
         let changed = context != newContext
         context = newContext
-        if changed || (sessionPID != nil && now() >= nextPermissionCheck) {
+        if changed || refreshPermission || (sessionPID != nil && now() >= nextPermissionCheck) {
             refreshPermissionStatus()
         } else {
             probeIfDue()

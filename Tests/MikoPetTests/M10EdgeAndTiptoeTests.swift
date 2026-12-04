@@ -23,12 +23,14 @@ final class M10Desktop {
     let defaults: UserDefaults
     let suite = UUID().uuidString
 
-    init(engine: IdleCompanionEngine = IdleCompanionEngine(seed: 0)) throws {
+    init(engine: IdleCompanionEngine = IdleCompanionEngine(seed: 0), mode: DisplayMode = .alwaysOnDesktop,
+         lastPresence: Date = Date()) throws {
         _ = NSApplication.shared
         defaults = try #require(UserDefaults(suiteName: suite))
         prefs = PetPreferences(defaults: defaults)
         prefs.isOrcaSyncPaused = true
-        prefs.recordVisiblePresence(at: Date())
+        prefs.displayMode = mode
+        prefs.recordVisiblePresence(at: lastPresence)
         let clock = self.clock
         app = AppDelegate(preferences: prefs, idleEngine: engine, monotonicNow: { clock.now })
         let frame = CGRect(x: 200, y: 180, width: 800, height: 520)
@@ -200,7 +202,7 @@ extension M10EdgeAndTiptoeTests {
                 scene.app.refreshPlacementAndVisibility(precomputedDockResolution: (focused, scene.screens, .notRunning))
                 #expect(!scene.view.displayedState.isTiptoe && scene.prefs.desktopOrigin == origin)
             case "dock":
-                #expect(NSApp.sendAction(NSSelectorFromString("selectDockToOrca"), to: scene.app, from: nil))
+                scene.app.performSettingsCommand(.mode(.dockToOrca))
                 #expect(!scene.view.displayedState.isTiptoe && scene.prefs.desktopOrigin == origin)
             default:
                 let layer = try #require(scene.view.layer?.sublayers?.first)
@@ -304,18 +306,15 @@ extension M10EdgeAndTiptoeTests {
         let restore = CGPoint(x: 206, y: 300)
         scene.drag(to: restore)
         #expect(scene.panel.frame.minX == 200 && scene.view.displayedState == .edgePeekLeft)
-        let item = NSMenuItem()
-        let selector: String
         switch action {
-        case "double click": scene.view.onDoubleClick?(); selector = ""
-        case "head": scene.view.onHoverEnter?(); selector = ""
-        case "preview": item.representedObject = "rain-shelter"; selector = "selectPreviewState:"
-        case "hide": selector = "toggleManualVisibility"
-        case "resize": item.tag = PetSizePreset.small.rawValue; selector = "selectSizePreset:"
-        case "reset": selector = "resetPosition"
-        default: selector = "selectDockToOrca"
+        case "double click": scene.view.onDoubleClick?()
+        case "head": scene.view.onHoverEnter?()
+        case "preview": scene.app.performSettingsCommand(.preview(.rainShelter))
+        case "hide": scene.app.performSettingsCommand(.showMiko(false))
+        case "resize": scene.app.performSettingsCommand(.size(.small))
+        case "reset": scene.app.performSettingsCommand(.resetPosition)
+        default: scene.app.performSettingsCommand(.mode(.dockToOrca))
         }
-        if !selector.isEmpty { #expect(NSApp.sendAction(NSSelectorFromString(selector), to: scene.app, from: item)) }
         #expect(!scene.view.displayedState.isEdgePeek)
         if action == "resize" {
             #expect(scene.prefs.desktopOrigin?.x == restore.x + 32 && scene.panel.frame.minX == restore.x + 32)

@@ -117,21 +117,21 @@ final class PetPreferences {
         ("comebacksWitnessed", \.comebacksWitnessed), ("drinksShared", \.drinksShared)
     ]
 
-    var isJournalEnabled: Bool {
+    var isCompanionJournalEnabled: Bool {
         get { defaults.object(forKey: Self.journalPrefix + "isEnabled") as? Bool ?? true }
         set { defaults.set(newValue, forKey: Self.journalPrefix + "isEnabled") }
     }
 
     var companionJournal: CompanionJournalSnapshot {
         func count(_ name: String) -> Int { defaults.integer(forKey: Self.journalPrefix + name) }
-        return .init(isEnabled: isJournalEnabled, companionDays: count("companionDays"),
+        return .init(isEnabled: isCompanionJournalEnabled, companionDays: count("companionDays"),
                      lastCountedDayKey: defaults.string(forKey: Self.journalPrefix + "lastCountedDayKey"),
                      headPats: count("headPats"), completionsWitnessed: count("completionsWitnessed"),
                      comebacksWitnessed: count("comebacksWitnessed"), drinksShared: count("drinksShared"))
     }
 
     func recordJournal(_ update: (inout CompanionJournalSnapshot) -> Void) {
-        guard isJournalEnabled else { return }
+        guard isCompanionJournalEnabled else { return }
         let previous = companionJournal
         var next = previous
         update(&next)

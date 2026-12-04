@@ -53,6 +53,7 @@ final class PetContentView: NSView {
     private(set) var displayedState: PetStateName = .idle
     private var trackingArea: NSTrackingArea?
     private(set) var isTrackingLeftMouse = false
+    var allowsDragging = true
     private var didStartDragging = false
     private var dragStartScreenPoint: CGPoint = .zero
     private var dragStartWindowOrigin: CGPoint = .zero
@@ -253,6 +254,10 @@ final class PetContentView: NSView {
             let distance = hypot(Double(totalDX), Double(totalDY))
             guard distance >= PetStateController.defaultDragThreshold else {
                 trackHead(at: convert(event.locationInWindow, from: nil))
+                return
+            }
+            guard allowsDragging else {
+                cancelActiveDrag()
                 return
             }
             didStartDragging = true

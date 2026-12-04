@@ -109,6 +109,31 @@ import Testing
         #expect(keyboard.status == .off && tracker.status == .off)
     }
 
+    @Test("Returning to Settings checks each enabled permission once and keeps background Orca drivers idle")
+    func settingsFocus() {
+        let key = KeyboardDriverSpy(), ax = AXDriverSpy()
+        let keyboard = keyboard(key), tracker = accessibility(ax)
+        var k = keyboardContext, a = axContext
+        k.isPanelVisible = PetPlacementSource.temporaryBesideSettings.allowsRuntimeActivity
+        k.isOrcaFrontmost = false
+        a.isOrcaFrontmost = false
+        key.frontPID = 7
+        keyboard.update(context: k, refreshPermission: true)
+        tracker.update(context: a, refreshPermission: true)
+        #expect(key.calls == ["preflight"] && ax.calls == ["preflight"])
+        #expect(keyboard.status == .standby && tracker.status == .standby)
+        keyboard.update(context: k, refreshPermission: true)
+        tracker.update(context: a, refreshPermission: true)
+        #expect(key.calls == ["preflight", "preflight"] && ax.calls == ["preflight", "preflight"])
+        k.isEnabled = false
+        a.isEnabled = false
+        key.calls = []
+        ax.calls = []
+        keyboard.update(context: k, refreshPermission: true)
+        tracker.update(context: a, refreshPermission: true)
+        #expect(key.calls.isEmpty && ax.calls.isEmpty)
+    }
+
     @Test("Permission requests require an explicit action and each feature has its own grant")
     func missingPermissionsAndGrant() {
         let key = KeyboardDriverSpy(), ax = AXDriverSpy()

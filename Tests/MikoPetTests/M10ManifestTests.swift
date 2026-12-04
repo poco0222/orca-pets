@@ -69,19 +69,21 @@ struct M10ManifestTests {
         defer { app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)) }
         let menu = NSMenu()
         app.menuNeedsUpdate(menu)
-        let states = try #require(menu.items.first { $0.title == AppStrings(language: prefs.language.resolved()).previewStateMenuTitle }?.submenu)
-        let items = states.items.filter { $0.representedObject is String }
-        #expect(items.compactMap { $0.representedObject as? String } == names.map(\.rawValue))
-        for item in items {
+        let model = try #require(app.settingsController(on: nil)?.model)
+        let strings = model.snapshot.strings
+        #expect(menu.item(withTitle: strings[.openSettings])?.keyEquivalent == ",")
+        #expect(menu.items.allSatisfy { $0.submenu == nil })
+        let states = model.groups.flatMap(\.states)
+        #expect(states.count == count && Set(states) == Set(names))
+        for state in states {
             await Task.yield()
-            states.performActionForItem(at: states.index(of: item))
+            model.send(.preview(state))
+            #expect(model.snapshot.preview == state && model.snapshot.displayedState == state)
             app.menuNeedsUpdate(menu)
-            let preview = try #require(menu.item(withTitle: AppStrings(language: prefs.language.resolved()).previewStateMenuTitle)?.submenu)
-            let checked = preview.items.filter { $0.state == .on }.compactMap { $0.representedObject as? String }
-            #expect(checked == [try #require(item.representedObject as? String)])
+            #expect(menu.item(withTitle: strings[.endPreview]) != nil)
         }
         #expect(prefs.companionJournal == .init())
-        print("NSMenu v\(version) count=\(count) \(names.map(\.rawValue).joined(separator: ","))")
+        print("Settings previews v\(version) count=\(states.count) \(states.map(\.rawValue).joined(separator: ","))")
     }
 
     @Test func loopAndSliceValidation() throws {
