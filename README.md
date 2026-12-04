@@ -1,8 +1,51 @@
 # MikoPet (orca-pets)
 
-MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）**、**M4（可选键盘节奏同步与辅助功能增强 L1 / L2）**、**M5（方案 C 高清角色重塑与 18 态桌宠升级）**、**M6（18 态全量 30 帧升级与分状态按需加载）** 与 **M7（OpenBone 全 18 态动作重制与物理/过渡联动）**。
+MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）**、**M4（可选键盘节奏同步与辅助功能增强 L1 / L2）**、**M5（方案 C 高清角色重塑与 18 态桌宠升级）**、**M6（18 态全量 30 帧升级与分状态按需加载）**、**M7（OpenBone 全 18 态动作重制与物理/过渡联动）**、**M8a（有机闲置节律、非均匀眨眼与手绘共存角标）**、**M8b（跨态导演层、Orca 历史脉络叙事与中性降级设备共生信号）**、**M9（核心骨骼扩充、变长/子切片管线、Schema v4 与表现态落地）** 与 **M10（灵光剧场、边缘习性与匿名陪伴手账）**。
 
 ## 已完成里程碑
+
+### M10 · 灵光剧场、边缘习性与匿名陪伴手账
+
+- **五套 OpenBone 骨骼扩充与 31 态 Schema v4 资产**（`Art/Miko-{Idle-Work,Jump,Rest,Standing,Walk-Carry}.obone`、`Art/Export/{export.py,head_region.py,replay_rest.py}`、`Assets/states/{rain-shelter,cheer-jump,sleeping,tail-grooming,sneak-snack,edge-peek-left,edge-peek-right,tiptoe-left,tiptoe-right}.heic`、`Assets/miko-animations.json`）：
+  - 在全部 5 套 OpenBone 工程增量产出 8 个可选 v4 扩展态，并为 `sleeping` 追加 12 帧睡前哈欠前摇切片 `slices.yawn`（`30–41`，原 `0–29` 抱尾入睡与呼吸像素逐通道零改动），清单维持 `version: 4` 扩充至 **31 态**（18 核心态 + 13 可选 v4 态，保留 4 枚手绘角标），全部 9 张导出 HEIC 双重复导逐字节一致、`4:4:4` 无损 Alpha 零差异。
+  - 新增 `rain-shelter`（头顶迷你雷云与翠绿荷叶小伞，全 30 帧下巴贴合 `seated-neckline`、`headHitRegion` 排除伞/雷云）、`cheer-jump`（翻盘欢呼小跳，落地对齐 `idle[0]`）、`tail-grooming`（怀里抱尾梳毛）、`sneak-snack`（偷吃橡果糖 + `slices.hide` 320 ms 惊慌藏糖立正）、`edge-peek-left/right`（紧贴画布左右物理边半脸探头 + 实测头区）与 `tiptoe-left/right`（抱尾轻步慢走，每圈步长严格对齐 `MikoMotion` `62.4 px` 并补齐 `dragged.dragPickupOffsets` 5 组源）。
+- **灵光剧场、物理外沿探头与深夜轻步运行时接入**（`Sources/MikoPetCore/{AnimationManifest,SpriteAnimator,OrcaAgentState,PetDirector,PetStateController,IdleCompanionEngine,WindowPlacement}.swift`、`Sources/MikoPet/{PetPanel,MikoPetApp}.swift`）：
+  - 完整落地 13 个可选 v4 态统一回退表，收紧 `sleeping.slices.yawn` / `sneak-snack.slices.hide` 的 `loopStartFrame` 强校验与循环主段截断护栏，五套资源包（v1/v2/v3/M9-v4/M10-v4）双 CLI 与真实 `NSMenu` 预览全部通过。
+  - 接入连环阵雨失败提醒 `rain-shelter`（单次失败沿用 `failed`，10 分钟 ≥2 次失败边沿升级 `rain-shelter` 并共享提醒身份/角标/覆盖续播/敲键承接）、翻盘 `cheer-jump → running[24..29] → review[0]`（清理旧待阅断点防跳坐下）、`sleeping` 睡前哈欠前摇、`sneak-snack` 仅靠面板视图内鼠标进入触发快速藏糖 `hide`（严禁全局鼠标监听，直落头区保持 P1 摸头 0 延迟）。
+  - 落地 `WindowPlacement.evaluateEdgePeek` 与 `canMaintainEdgePeek`：全桌面模式拖至物理屏左右外沿 `≤ 8 pt` 且无侧 Dock 内缩、非多屏接缝时，保存原落点、临时贴齐 `0 pt` 播放 `edge-peek-*`（倒放收势全程维持贴边，退出或抢占后恢复原落点），遇侧 Dock 或邻屏接缝降级为普通 `sitting`；深夜或低电量散步自动切换 `16 pt/s` `tiptoe-*`（受 Orca 前台与吸附模式反比注意力护栏拦截，碰边按 65% 折返 / 35% 坐下且保留原入睡截止点）。
+- **可选匿名陪伴手账与双语菜单**（`Sources/MikoPetCore/{CompanionJournal,Localization}.swift`、`Sources/MikoPet/{PetPreferences,MikoPetApp}.swift`）：
+  - 新增纯值类型匿名陪伴手账，仅在 `UserDefaults` 持久化开关、本地日期键（`YYYY-MM-DD`）与 5 项匿名整数计数（陪伴天数、被摸头次数、见证完成稿、见证连败翻盘、捧杯共饮），绝不写入任何路径、工作区名、对话或按键信息；状态栏与右键菜单底部同步提供 `陪伴手账 / Companion Journal` 子菜单、记录开关与一键清空；详录与独立双审记录见 [docs/changes/m10-expressive-theater-edge-habits-and-journal.md](docs/changes/m10-expressive-theater-edge-habits-and-journal.md)。
+
+### M9 · 核心骨骼扩充、变长/子切片管线、Schema v4 与表现态落地
+
+- **OpenBone 变长/子切片导出管线与 5 个扩展态成片**（`Art/Export/{export.py,poses.mjs,head_region.py}`、`Art/Miko-{Idle-Work,Rest,Walk-Carry}.obone`、`Assets/states/{idle,notice,work-intense,drowsy-sit,pouting,landing}.heic`、`Assets/miko-animations.json`）：
+  - 解除导出器 30 帧固定限制，支持按清单 `slices` 拼接采样、原子临时目录替换与基于 `head`/`earL`/`earR` 权重顶点的分状态归一化头部命中区（`headHitRegion`）自动推导与解码 Alpha 成片复核；保持 `384×384` `3×` 超采样与无损 4:4:4 Alpha 校验。
+  - 在 3 套骨骼工程中增量产出 8 条时间轴：`idle` 追加 `doubleBlink`（30–36）与 `earTwitch`（37–41）升级至 42 帧；新增 `notice`（站姿起念，8 帧 / 264 ms）、`work-intense`（飞机耳高频疾打，24 帧 / 748 ms）、`drowsy-sit`（惊醒迷糊缓神，30 帧）、`pouting`（背手侧身赌气，30 帧）与 `landing`（标准屈膝回弹 12 帧 + 低概率坐倒起身 18 帧），清单升级至 schema `v4` 并为 `drinking` 标注首口完成节点 `firstSipCompleteFrame: 26`。
+- **Schema v4 向后兼容层与表现态运行机制**（`Sources/MikoPetCore/{AnimationManifest,SpriteAnimator,GrumpinessEngine,PetStateController,PetDirector,IdleCompanionEngine,Localization}.swift`、`Sources/MikoPet/{SpriteSheet,PetPanel,MikoPetApp}.swift`）：
+  - 保持 v1（9 态）与 v2/v3/v4（18 核心态）必填校验不变，新增 5 态作为 v4 可选扩展态按统一回退表解析帧、尺寸、URL、头部命中区与 LRU 槽位（`notice → idle`、`work-intense → running`、`landing → idle`、`drowsy-sit → sitting`、`pouting → sitting`）；`--verify-assets` / `--package-assets` 与预览菜单仅解码校验和列出当前包实际声明的态（坏声明态、拼接切片空洞/缺尾与 `landing`/`notice` 循环声明均严格拒绝）。
+  - 接入站姿异步起念 `notice`（直接键鼠与 L1 敲键零额外延迟，坐姿工作态互切与停手抬眼保持 `heldWorkPose` 不走站姿 `notice`，散步待起念播完再启动位移）、多线高并发（`working ≥ 3`）切入 `work-intense`、拖拽松手原地 `landing`（不改写保存坐标，换目标窗跳过着陆、宿主移窗/缩放先结束着陆再跟随）、惊醒后 `drowsy-sit` 及待机单眨/连眨/单耳轻抖非均匀穿插。
+  - 新增纯值类型确定性 P4 小赌气态引擎 `GrumpinessEngine` 与 `DragShakeDetector`：在 60 s 单调窗内累计 ≥2 次粗暴打断（首口放杯前点击/拖拽且排除轻柔摸头与 v1 无喝水回退、入睡 `< 15 s`、单次拖拽真实光标快速反向 `≥ 4` 次或拖拽期 `|sway.lean| > 0.75` 累计 `> 2.0 s` 且排除微调与松手回摆，单次手势至多计 1 次）后，于当前手势/动作结束后进入 15 s `pouting`；期间抑制普通点击但不阻碍 live `failed` 消除，头部连续悬停 2 s 立即破功和好（含左键未拖移出头区立即重置），遇 P3 工作态/拖拽/L1 敲键/隐藏/锁屏/休眠/预览立即清空并释放 `poutingTimer`。
+- **同机性能基线与 4 态 LRU 维持决策**：实测 M7 vs M9 冷解码、进程 RSS / `phys_footprint` 与桌面模式唤醒水平（`notice` p95 `14.6 ms`、`work-intense` `31.5 ms`、4 态切态后 `phys_footprint` `61.2 MiB` 与 M7 持平，扩至 5/6 态未增命中率且增加 RSS，静止/隐藏态保持零帧表唤醒），维持 4 态 LRU 与现有预热策略；详录见 [docs/changes/m9-openbone-v4-and-expressive-states.md](docs/changes/m9-openbone-v4-and-expressive-states.md)。
+
+### M8b · 跨态导演层、Orca 历史脉络叙事与中性降级设备共生信号
+
+- **Orca 历史事件账本与复合战况脉络**（`Sources/MikoPetCore/OrcaAgentState.swift`）：
+  - 在严守白名单字段零新增与原轮询频率的前提下，补齐 `10 分钟` 单调时钟失败历史账本（按 `(worktreeId, paneKey)` + 稳定 `stateStartedAt` 去重）、`All Workspaces` 完整快照多线并发（`working ≥ 3`）计数与三大叙事事件：同窗格新成功优先 / `sidebarStatus == "done"` 无残留失败回退的 **连败绝地翻盘**（消费翻盘归属但不破坏全局 10 分钟暖场计数）、二次及以上失败告警自然到期回 `.idle` 触发的 **连环阵雨暖场**（点击确认/新工作/源消失/非空闲到期均取消），以及连续非截断同作用域真检阅归零的 **满筐松果清零**（严格拦截截断缺页、切域、归档/删除未读项与基线重置误报）。
+- **跨态导演层、P0–P3/P5 抢占仲裁与反比注意力护栏**（`Sources/MikoPetCore/PetDirector.swift`、`Sources/MikoPetCore/PetStateController.swift`、`Sources/MikoPetCore/IdleCompanionEngine.swift`）：
+  - 新增纯值类型确定性导演引擎 `PetDirector`，全部复用既有 18 态与 4 态 LRU 缓存落地因果连招：连败翻盘（`jumping` 到达着陆帧立即衔接 `review` 并保留 `.review` 角标）、高并发收工（必播 `stretching → drinking`，严格优先于普通长工且在 `waiting`/`failed` 覆盖期持续计在工、截断页不误播）、普通长工收工（`stretching` 高概率顺接 `drinking → sitting`）、熟睡惊醒 `3 s` 迷糊观察窗（未被摸头安抚则接 `6 s` `sitting`）、L1 连续高频敲键（无 `>0.8 s` 断档且 `≥2.5` 拍/秒满 `8 s`）自然停手 `peeking`、全桌面模式工坊开张（`waving`，启动已运行时不误播）与非熟睡打烊（`stretching`），以及每日初见（`stretching → waving`）与阔别 `≥48 h` 重逢（`jumping → waving`）。
+  - 落实 6.3 抢占仲裁（P0 隐藏/锁屏/休眠/预览 > P1 直接键鼠 > P2 L1 敲键 > P3 Orca 工作态 > P5 导演连招与自主空闲）与 P5 **反比注意力护栏**：全桌面常驻且底态 `.idle` 时，只要 Orca 处于前台聚焦即刻停止进行中的屏内散步并保存坐标、抑制新散步，切离后恢复。
+- **中性降级设备共生信号、双时钟重逢与菜单控制**（`Sources/MikoPetCore/DeviceSymbiosis.swift`、`Sources/MikoPet/DeviceSymbiosisMonitors.swift`、`Sources/MikoPet/PetPreferences.swift`、`Sources/MikoPetCore/Localization.swift`、`Sources/MikoPet/MikoPetApp.swift`）：
+  - 接入零权限、零后台轮询的事件监听适配器：IOKit `IOPowerSources` 识别低电量（`<20%`，拉长闲置留白 `1.25×`、入睡阈值插值至 `90 s`、偏向静坐/捧杯）与插电恢复边沿（`stretching`），无电池/缺失字段安全降级为中性值；CoreAudio `DeviceIsRunningSomewhere` 以同一 `@convention(block)` 引用完成注册/注销与默认输出热切换清理，仅连续活跃 `≥10 s` 时温和加权 `listening`（受近 2 动作冷却与锁屏/休眠清零约束）。
+  - 严格区分单调时钟（短窗口与倒计时）与墙钟/本地日历（跨时区自然日初见与 48 h 重逢，首次安装与时钟回拨不误触发重逢）；`PetPreferences` 仅持久化非敏感时间戳与开关，菜单栏与右键菜单同步提供 `可选增强 → 音频活跃伴听` 开关与 `清空重逢记录` 一键清空。
+
+### M8a · 有机闲置节律、非均匀眨眼与手绘共存角标
+
+- **暖可可绘本风手绘共存角标与完整校验打包**（`Assets/badges/*.png`、`Assets/miko-animations.json`、`Sources/MikoPetCore/AnimationManifest.swift`、`Sources/MikoPetCore/BadgePNG.swift`、`Sources/MikoPet/SpriteSheet.swift`、`Sources/MikoPet/PetPanel.swift`）：
+  - 将原先硬编码系统字体圆圈共存角标升级为 4 枚同画风 `128×128 px` 透明 RGBA8 手绘微符贴图（`waiting` 暖琥珀歪斜小问号气泡、`failed` 迷你小雷云配雨珠、`review` 亮薄荷金星徽章、`running` 暖橙爪印星火），配备暖可可主描边与 `7–8 px` 暖奶油浅色外描边衬底，在最小 `96 pt` 档（角标 `23×23 pt`）深浅壁纸下均保持高辨识度。
+  - 清单保持 `v3` 并新增可选 `"badges"` 声明：`AssetResolver.packageAssets` 自动校验与打包声明角标；`SpriteSheet` 在不占用 4 态 LRU 状态图集缓存的前提下独立解码角标，并新增纯 Swift PNG chunk 边界与逐块 IEEE CRC-32 完整性校验（`BadgePNG`），阻止截断或损坏 IDAT 的残图通过 `--verify-assets` / `--package-assets`；无 `"badges"` 字段的旧版 v1/v2/v3 资产包继续平滑回退矢量角标绘制。
+- **有机闲置调度与自然非均匀眨眼**（`Sources/MikoPetCore/IdleCompanionEngine.swift`、`Sources/MikoPetCore/SpriteAnimator.swift`、`Sources/MikoPet/MikoPetApp.swift`）：
+  - 重构 `IdleCompanionEngine`：废除固定秒数与顺序取模轮播，改为内置确定性 `SplitMix64` 种子驱动的对称三角抖动间隔（白昼 `16–40 s`，深夜按 `1.25×` 拉长留白）、最近 2 次动作冷却降权、昼夜 4 时段情境权重与按需连续插值入睡阈值（白昼 `180 s` ↔ 深夜 `90 s`，零额外后台轮询）；离开任意非 `.idle` 工作底态回到空闲时重置空闲起点，保持长工 `≥10 s` 收工伸懒腰、`Dock to Orca` 禁散步与隐藏/锁屏/休眠零截止点唤醒。
+  - 升级 `SpriteAnimator` 待机眨眼（复用 `idle 27–29`）：支持可注入 `blinkSeed`，在保持首轮完整遍历与 M7 过渡语义零回归的前提下，将后续眨眼呼吸间隔改为 `1–5` 次呼吸非均匀自然分布（偏重 `2–3` 次呼吸）；应用运行时注入非敏感随机种子，单测保持 100% 确定性可重放。
 
 ### M7 · OpenBone 全 18 态动作重制与物理/过渡联动
 
@@ -100,7 +143,7 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 # 1. 从 Art/*.obone 重新导出分态 HEIC、清单与离线预览（完整依赖与分组命令见 Art/README.md）
 python3 Art/Export/export.py Art/Miko-Idle-Work.obone Assets/miko-animations.json build/miko-art
 
-# 2. 运行单元测试（校验 v1/v2/v3 清单、LRU 缓存、30fps 帧时钟、MikoMotion 步态/摆动、状态过渡、闲置陪伴引擎、多屏吸附、Orca 白名单解析、单飞子进程轮询与 M4 键鼠/L1/L2 控制器）
+# 2. 运行单元测试（校验 v1/v2/v3/M9-v4/M10-v4 清单与角标 PNG 校验、变长切片与头区回退、LRU 缓存、30fps 帧时钟、MikoMotion 步态/摆动、起念/着陆/高频疾打/迷糊/赌气/撑伞避雨/翻盘欢呼/哈欠前摇/偷吃藏糖/物理外沿探头退化/深夜踮步与 5 组抓点补偿、有机闲置引擎、跨态导演与抢占仲裁、匿名陪伴手账、Orca 历史账本与单飞轮询、设备共生与跨时区重逢、多屏吸附与 M4 键鼠/L1/L2 控制器）
 swift test
 
 # 3. 构建并打包 dist/MikoPet.app（默认 release；可传 --debug）

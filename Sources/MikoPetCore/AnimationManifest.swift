@@ -24,6 +24,107 @@ public enum PetStateName: String, CaseIterable, Codable, Hashable, Sendable {
     case listening = "listening"
     case peeking = "peeking"
     case sitting = "sitting"
+    case notice
+    case workIntense = "work-intense"
+    case landing
+    case drowsySit = "drowsy-sit"
+    case pouting
+    case rainShelter = "rain-shelter"
+    case cheerJump = "cheer-jump"
+    case tailGrooming = "tail-grooming"
+    case sneakSnack = "sneak-snack"
+    case edgePeekLeft = "edge-peek-left"
+    case edgePeekRight = "edge-peek-right"
+    case tiptoeLeft = "tiptoe-left"
+    case tiptoeRight = "tiptoe-right"
+
+    public static let v1CoreCases: [Self] = [.idle, .runningRight, .runningLeft, .jumping, .waiting, .running, .review, .waving, .failed]
+    public static let coreCases = v1CoreCases + [.dragged, .petted, .sleeping, .startled, .stretching, .drinking, .listening, .peeking, .sitting]
+    public static let optionalV4Cases: [Self] = [.notice, .workIntense, .landing, .drowsySit, .pouting,
+        .rainShelter, .cheerJump, .tailGrooming, .sneakSnack, .edgePeekLeft, .edgePeekRight, .tiptoeLeft, .tiptoeRight]
+
+    public var isSeatedWork: Bool { self == .running || self == .workIntense }
+
+    public var isFailureAlert: Bool { self == .failed || self == .rainShelter }
+    public var isEdgePeek: Bool { self == .edgePeekLeft || self == .edgePeekRight }
+    public var isTiptoe: Bool { self == .tiptoeLeft || self == .tiptoeRight }
+    var mustPlayOnce: Bool { [.landing, .notice, .cheerJump, .rainShelter].contains(self) }
+
+    fileprivate var fallback: Self? {
+        switch self {
+        case .notice, .landing: .idle
+        case .workIntense: .running
+        case .drowsySit, .pouting, .tailGrooming: .sitting
+        case .rainShelter: .failed
+        case .cheerJump: .jumping
+        case .sneakSnack, .edgePeekLeft, .edgePeekRight: .peeking
+        case .tiptoeLeft: .runningLeft
+        case .tiptoeRight: .runningRight
+        default: nil
+        }
+    }
+}
+
+public struct AnimationSlice: Codable, Equatable, Sendable {
+    public let startFrame: Int
+    public let frames: Int
+    public let clip: String?
+    public init(startFrame: Int, frames: Int, clip: String? = nil) {
+        self.startFrame = startFrame
+        self.frames = frames
+        self.clip = clip
+    }
+
+    public var endFrame: Int { startFrame + frames }
+    public var frameRange: Range<Int> { startFrame..<endFrame }
+}
+
+public struct HeadHitRegion: Codable, Equatable, Sendable {
+    public let centerX, centerY, radiusX, radiusY, maxY: Double
+    public let earMinX, earMaxX, earMaxY: Double?
+
+    public init(centerX: Double, centerY: Double, radiusX: Double, radiusY: Double, maxY: Double,
+                earMinX: Double? = nil, earMaxX: Double? = nil, earMaxY: Double? = nil) {
+        self.centerX = centerX
+        self.centerY = centerY
+        self.radiusX = radiusX
+        self.radiusY = radiusY
+        self.maxY = maxY
+        self.earMinX = earMinX
+        self.earMaxX = earMaxX
+        self.earMaxY = earMaxY
+    }
+
+    public func contains(normalizedPoint point: CGPoint) -> Bool {
+        guard point.x.isFinite, point.y.isFinite, point.y <= maxY else { return false }
+        let dx = (point.x - centerX) / radiusX
+        let dy = (point.y - centerY) / radiusY
+        if dx * dx + dy * dy < 1 { return true }
+        guard let earMinX, let earMaxX, let earMaxY else { return false }
+        return point.y < earMaxY && point.x >= earMinX && point.x <= earMaxX
+    }
+
+    fileprivate var isValid: Bool {
+        let unit = 0.0...1.0
+        guard [centerX, centerY, maxY, radiusX, radiusY].allSatisfy(unit.contains),
+              radiusX > 0, radiusY > 0 else { return false }
+        switch (earMinX, earMaxX, earMaxY) {
+        case (nil, nil, nil): return true
+        case let (lo?, hi?, y?): return unit.contains(lo) && unit.contains(hi) && lo <= hi && unit.contains(y)
+        default: return false
+        }
+    }
+
+    public static func fallback(for state: PetStateName) -> Self {
+        let chin: Double = switch state {
+        case .running, .workIntense, .waiting, .review, .failed, .rainShelter: 0.625
+        case .sleeping, .startled: 0.59
+        case .sitting, .drinking, .drowsySit: 0.565
+        default: 0.52
+        }
+        return Self(centerX: 0.48, centerY: chin - 0.22, radiusX: 0.28, radiusY: 0.23,
+                    maxY: chin, earMinX: 0.24, earMaxX: 0.65, earMaxY: chin - 0.24)
+    }
 }
 
 public struct AnimationState: Codable, Equatable, Sendable {
@@ -44,10 +145,19 @@ public struct AnimationState: Codable, Equatable, Sendable {
     public let dragGripOffsets: [Data]?
     public let dragPickupOffsets: [String: [Data]]?
     public let idleBlinkStartFrame: Int?
+    public let slices: [String: AnimationSlice]?
+    public let headHitRegion: HeadHitRegion?
+    public let firstSipCompleteFrame: Int?
     public let landingHoldFrameIndex: Int?
     public let frames: Int
     public let frameDurationsMs: [Int]
     public let loop: Bool
+
+    public var primaryFrameCount: Int {
+        guard loop else { return frames }
+        let start = loopStartFrame ?? idleBlinkStartFrame ?? 0
+        return slices?.values.map(\.startFrame).filter { $0 > start }.min() ?? frames
+    }
 
     public init(
         row: Int? = nil, sheet: String? = nil, columns: Int? = nil, rows: Int? = nil,
@@ -57,12 +167,16 @@ public struct AnimationState: Codable, Equatable, Sendable {
         typingRecoilFrames: [Int]? = nil, workEntryStartFrame: Int? = nil, idleBlinkStartFrame: Int? = nil,
         loopStartFrame: Int? = nil, holdsPreviousWorkFrame: Bool? = nil,
         strollTurnStartFrame: Int? = nil, dragNeutralFrame: Int? = nil, dragGripOffsets: [Data]? = nil,
-        dragPickupOffsets: [String: [Data]]? = nil
+        dragPickupOffsets: [String: [Data]]? = nil, slices: [String: AnimationSlice]? = nil,
+        headHitRegion: HeadHitRegion? = nil, firstSipCompleteFrame: Int? = nil
     ) {
         self.strollTurnStartFrame = strollTurnStartFrame
         self.dragNeutralFrame = dragNeutralFrame
         self.dragGripOffsets = dragGripOffsets
         self.dragPickupOffsets = dragPickupOffsets
+        self.slices = slices
+        self.headHitRegion = headHitRegion
+        self.firstSipCompleteFrame = firstSipCompleteFrame
         self.sheet = sheet
         self.columns = columns
         self.rows = rows
@@ -84,7 +198,7 @@ public struct AnimationState: Codable, Equatable, Sendable {
 
 public struct AnimationManifest: Codable, Equatable, Sendable {
     public static let defaultFilename = "miko-animations.json"
-    public static let requiredStateNames: [String] = PetStateName.allCases.map(\.rawValue)
+    public static let requiredStateNames: [String] = PetStateName.coreCases.map(\.rawValue)
 
     public let version: Int
     public let spritesheet: String?
@@ -94,6 +208,7 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
     public let columns: Int?
     public let rows: Int?
     public let states: [String: AnimationState]
+    public let badges: [String: String]?
 
     public init(
         version: Int,
@@ -103,7 +218,8 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
         frameHeight: Int,
         columns: Int? = nil,
         rows: Int? = nil,
-        states: [String: AnimationState]
+        states: [String: AnimationState],
+        badges: [String: String]? = nil
     ) {
         self.version = version
         self.spritesheet = spritesheet
@@ -113,6 +229,7 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
         self.columns = columns
         self.rows = rows
         self.states = states
+        self.badges = badges
     }
 
     public var effectiveRenderingMode: SpriteRenderingMode {
@@ -127,20 +244,32 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
         (rows ?? 0) * frameHeight
     }
 
+    public var declaredSupportedStates: [PetStateName] { PetStateName.allCases.filter(hasDeclaredState) }
+
+    public func hasDeclaredState(_ name: PetStateName) -> Bool { states[name.rawValue] != nil }
+
+    public func resolvedStateName(for name: PetStateName) -> PetStateName {
+        if hasDeclaredState(name) { return name }
+        let target = name.fallback ?? name
+        if hasDeclaredState(target) || version != 1 { return target }
+        return target == .stretching || target == .startled ? .waving : .idle
+    }
+
     public func state(for name: PetStateName) -> AnimationState? {
-        if let animation = states[name.rawValue] { return animation }
-        // The original nine-row v1 pack predates autonomous activities and drag/hover costumes.
-        guard version == 1 else { return nil }
-        let fallback: PetStateName = (name == .stretching || name == .startled) ? .waving : .idle
-        return states[fallback.rawValue]
+        states[resolvedStateName(for: name).rawValue]
     }
 
-    public func resolvedFrameWidth(for state: PetStateName) -> Int {
-        states[state.rawValue]?.frameWidth ?? frameWidth
+    public func resolvedFrameWidth(for name: PetStateName) -> Int { state(for: name)?.frameWidth ?? frameWidth }
+    public func resolvedFrameHeight(for name: PetStateName) -> Int { state(for: name)?.frameHeight ?? frameHeight }
+
+    public func resolvedHeadHitRegion(for name: PetStateName) -> HeadHitRegion {
+        let resolved = resolvedStateName(for: name)
+        return states[resolved.rawValue]?.headHitRegion ?? .fallback(for: resolved)
     }
 
-    public func resolvedFrameHeight(for state: PetStateName) -> Int {
-        states[state.rawValue]?.frameHeight ?? frameHeight
+    public func resolvedFirstSipCompleteFrame() -> Int {
+        guard let drinking = states[PetStateName.drinking.rawValue] else { return 0 }
+        return drinking.firstSipCompleteFrame ?? max(0, drinking.frames - 4)
     }
 
     public func resolvedTypingFrameIndex(forLegacyFrame legacyFrame: Int) -> Int {
@@ -160,7 +289,7 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
     }
 
     public func isLandingHoldFrame(state: PetStateName, frameIndex: Int, durationMs: Int?) -> Bool {
-        guard state == .jumping, let jumping = self.state(for: state) else { return false }
+        guard state == .jumping || state == .cheerJump, let jumping = self.state(for: state) else { return false }
         if let hold = jumping.landingHoldFrameIndex { return frameIndex == hold }
         return frameIndex == jumping.frames - 1 && (durationMs ?? 0) >= 1000
     }
@@ -210,6 +339,12 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
         let usesSharedSheet = version < 3 || states.values.contains { $0.sheet == nil }
         if usesSharedSheet && spritesheet == nil { throw ValidationError.emptySpritesheetName }
         if let spritesheet { try Self.validateSheetPath(spritesheet) }
+        for (name, path) in badges ?? [:] {
+            guard PetBadge(rawValue: name) != nil else {
+                throw ValidationError.invalidLayout("Unknown badge '\(name)'.")
+            }
+            try Self.validateSheetPath(path)
+        }
         guard frameWidth > 0, frameHeight > 0,
               (columns ?? (usesSharedSheet ? 0 : 1)) > 0, (rows ?? (usesSharedSheet ? 0 : 1)) > 0,
               !frameWidth.multipliedReportingOverflow(by: columns ?? 1).overflow,
@@ -218,7 +353,7 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
                                                         columns: columns ?? 0, rows: rows ?? 0)
         }
 
-        let required = version == 1 ? Array(Self.requiredStateNames.prefix(9)) : Self.requiredStateNames
+        let required = version == 1 ? PetStateName.v1CoreCases.map(\.rawValue) : Self.requiredStateNames
         let missing = required.filter { states[$0] == nil }
         if !missing.isEmpty {
             throw ValidationError.missingRequiredStates(missing)
@@ -259,8 +394,43 @@ public struct AnimationManifest: Codable, Equatable, Sendable {
             guard state.frames > 0, state.frames <= capacity else {
                 throw ValidationError.invalidFrameCount(state: stateName, frames: state.frames, maxColumns: capacity)
             }
+            if state.loop && PetStateName(rawValue: stateName)?.mustPlayOnce == true {
+                throw ValidationError.invalidLayout("State '\(stateName)' must play once.")
+            }
+            if let slices = state.slices {
+                let needsLoopStart = (stateName == "sleeping" && slices["yawn"] != nil) ||
+                    (stateName == "sneak-snack" && slices["hide"] != nil)
+                if needsLoopStart && (!state.loop || state.loopStartFrame == nil) {
+                    throw ValidationError.invalidLayout("Tail slice for '\(stateName)' requires a loop and loopStartFrame.")
+                }
+                let stitched = slices.values.contains { $0.clip != nil }
+                var previousEnd: Int?
+                for (key, slice) in slices.sorted(by: { $0.value.startFrame < $1.value.startFrame }) {
+                    guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          slice.startFrame >= (previousEnd ?? 0), slice.frames > 0,
+                          slice.startFrame <= state.frames - slice.frames,
+                          slice.startFrame >= (state.idleBlinkStartFrame ?? 0),
+                          slice.startFrame > (state.loopStartFrame ?? -1),
+                          slice.clip?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true else {
+                        throw ValidationError.invalidLayout("Invalid slice '\(key)' for '\(stateName)'.")
+                    }
+                    if stitched, let previousEnd, slice.startFrame != previousEnd {
+                        throw ValidationError.invalidLayout("Gap before slice '\(key)' for '\(stateName)'.")
+                    }
+                    previousEnd = slice.endFrame
+                }
+                if stitched && previousEnd != state.frames {
+                    throw ValidationError.invalidLayout("Stitched slices for '\(stateName)' must reach the last frame.")
+                }
+            }
+            if state.headHitRegion?.isValid == false {
+                throw ValidationError.invalidLayout("Invalid head hit region for '\(stateName)'.")
+            }
+            if let sip = state.firstSipCompleteFrame, stateName != "drinking" || !(0..<state.frames).contains(sip) {
+                throw ValidationError.invalidLayout("Invalid first sip frame for '\(stateName)'.")
+            }
             if let first = state.strollTurnStartFrame {
-                guard ["running-left", "running-right"].contains(stateName), (1..<state.frames).contains(first),
+                guard ["running-left", "running-right", "tiptoe-left", "tiptoe-right"].contains(stateName), (1..<state.frames).contains(first),
                       Set(state.frameDurationsMs.dropFirst(first)).count == 1 else {
                     throw ValidationError.invalidLayout("Invalid stroll turn for '\(stateName)'.")
                 }
@@ -356,6 +526,7 @@ public enum AssetResolverError: Error, Equatable, LocalizedError, Sendable {
     case assetDirectoryNotFound(manifestFilename: String)
     case invalidManifestFile(expectedURL: URL)
     case missingSpritesheet(expectedURL: URL)
+    case missingBadgeImage(badge: String, expectedURL: URL)
 
     public var errorDescription: String? {
         switch self {
@@ -365,6 +536,8 @@ public enum AssetResolverError: Error, Equatable, LocalizedError, Sendable {
             return "Expected a regular animation manifest inside the asset directory at '\(expectedURL.path)'."
         case let .missingSpritesheet(expectedURL):
             return "Spritesheet file not found at '\(expectedURL.path)'."
+        case let .missingBadgeImage(badge, expectedURL):
+            return "Expected a regular image for badge '\(badge)' inside the asset directory at '\(expectedURL.path)'."
         }
     }
 }
@@ -373,7 +546,17 @@ public struct ResolvedAssets: Equatable, Sendable {
     public let directory: URL
     public let manifestURL: URL
     public let spritesheetURL: URL?
-    public let stateSheetURLs: [PetStateName: URL]
+    public let declaredSheetURLs: [String: URL]
+    public var stateSheetURLs: [PetStateName: URL] {
+        Dictionary(uniqueKeysWithValues: declaredSheetURLs.compactMap { key, url in
+            PetStateName(rawValue: key).map { ($0, url) }
+        })
+    }
+
+    public func resolvedSheetURL(for name: PetStateName) -> URL? {
+        declaredSheetURLs[manifest.resolvedStateName(for: name).rawValue]
+    }
+    public let badgeURLs: [PetBadge: URL]
     public let manifest: AnimationManifest
 
     public init(
@@ -381,12 +564,15 @@ public struct ResolvedAssets: Equatable, Sendable {
         manifestURL: URL,
         spritesheetURL: URL? = nil,
         stateSheetURLs: [PetStateName: URL] = [:],
+        declaredSheetURLs: [String: URL]? = nil,
+        badgeURLs: [PetBadge: URL] = [:],
         manifest: AnimationManifest
     ) {
         self.directory = directory
         self.manifestURL = manifestURL
         self.spritesheetURL = spritesheetURL
-        self.stateSheetURLs = stateSheetURLs
+        self.declaredSheetURLs = declaredSheetURLs ?? Dictionary(uniqueKeysWithValues: stateSheetURLs.map { ($0.key.rawValue, $0.value) })
+        self.badgeURLs = badgeURLs
         self.manifest = manifest
     }
 }
@@ -497,17 +683,26 @@ public enum AssetResolver {
         let manifest = try AnimationManifest.load(from: manifestURL)
         let sharedURL = manifest.states.values.contains { $0.sheet == nil }
             ? try manifest.spritesheet.map(resolve) : nil
-        var urls: [PetStateName: URL] = [:]
+        var declaredURLs: [String: URL] = [:]
         for (name, state) in manifest.states {
-            let url = try state.sheet.map(resolve) ?? sharedURL
-            if let stateName = PetStateName(rawValue: name) { urls[stateName] = url }
+            declaredURLs[name] = try state.sheet.map(resolve) ?? sharedURL
+        }
+        var badgeURLs: [PetBadge: URL] = [:]
+        for badge in PetBadge.allCases {
+            guard let path = manifest.badges?[badge.rawValue] else { continue }
+            do {
+                badgeURLs[badge] = try resolve(path)
+            } catch {
+                throw AssetResolverError.missingBadgeImage(badge: badge.rawValue, expectedURL: root.appendingPathComponent(path))
+            }
         }
 
         let assets = ResolvedAssets(
             directory: directory,
             manifestURL: manifestURL,
             spritesheetURL: sharedURL,
-            stateSheetURLs: urls,
+            declaredSheetURLs: declaredURLs,
+            badgeURLs: badgeURLs,
             manifest: manifest
         )
         return (assets, files)

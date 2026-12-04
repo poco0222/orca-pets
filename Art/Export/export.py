@@ -5,16 +5,49 @@ import io
 import json
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
 from apng import APNG, PNG
 from grip import grip_offsets
+from head_region import M9_HEAD_STATES, measure_head, stable_frames
 from PIL import Image
 from pillow_heif import from_pillow, open_heif
+from pillow_heif.constants import HeifChannel, HeifChroma, HeifColorspace, HeifCompressionFormat
+from pillow_heif.misc import CtxEncode
 
 SCALE = 3
 CELL = 384
+HEAD_STATES = M9_HEAD_STATES | {"rain-shelter", "cheer-jump", "tail-grooming", "sneak-snack",
+                                "edge-peek-left", "edge-peek-right", "tiptoe-left", "tiptoe-right"}
+
+
+def save_legacy_colors(sheet, path, state, idle_entry=None):
+    """Match the M7 scalar BT.601 rounding, including exact half-luma ties."""
+    pixels = np.asarray(sheet)
+    red, green, blue = np.moveaxis(pixels[:, :, :3].astype(np.float32), -1, 0)
+    kr, kb = np.float32(.299), np.float32(.114)
+    kg = np.float32(1) - kr - kb
+    y = red * kr + green * kg + blue * kb
+    if idle_entry is not None:
+        # This join matches the M9 idle sheet's two fused multiply-adds.
+        x0, y0 = idle_entry % state["columns"] * CELL, idle_entry // state["columns"] * CELL
+        cell = np.s_[y0:y0 + CELL, x0:x0 + CELL]
+        rg = (red[cell].astype(np.float64) * kr + green[cell] * kg).astype(np.float32)
+        y[cell] = blue[cell].astype(np.float64) * kb + rg
+    cb = red * (-kr / (1 - kb) / 2) + green * (-kg / (1 - kb) / 2) + blue * .5 + 128
+    cr = red * .5 + green * (-kg / (1 - kr) / 2) + blue * (-kb / (1 - kr) / 2) + 128
+    encoder = CtxEncode(HeifCompressionFormat.HEVC, quality=-1, chroma=444, enc_params={"preset": "medium"})
+    image = encoder.ctx_write.create_image(sheet.size, HeifColorspace.YCBCR, HeifChroma.CHROMA_444, 0)
+    for channel, plane in ((HeifChannel.CHANNEL_Y, y), (HeifChannel.CHANNEL_CB, cb),
+                           (HeifChannel.CHANNEL_CR, cr)):
+        data = np.clip(plane + .5, 0, 255).astype(np.uint8).tobytes()
+        image.add_plane_l(sheet.size, 8, 8, data, 0, channel)
+    image.add_plane_l(sheet.size, 8, 8, pixels[:, :, 3].tobytes(), 0, HeifChannel.CHANNEL_ALPHA)
+    image.set_nclx_profile(1, 13, 6, 1)
+    image.encode(encoder.ctx_write, True, True, 1, 13, 6, 1, 1)
+    encoder.save(path)
 
 
 def draw_mesh(canvas, item, texture, origin):
@@ -48,59 +81,101 @@ def draw_mesh(canvas, item, texture, origin):
         tile = uv_map[top:bottom+1, left:right+1]
         tile[inside] = a + u[inside, None] * (b-a) + v[inside, None] * (c-a)
     pixels = cv2.remap(texture, uv_map, None, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
-    layer = Image.fromarray(pixels, "RGBa").convert("RGBA")
+    layer = Image.frombytes("RGBa", (width, height), pixels.tobytes()).convert("RGBA")
     canvas.alpha_composite(layer, tuple(low))
+    return layer, tuple(low)
 
 
-def export(project_path, manifest_path, destination, states=()):
+def bake(project_path, manifest_path, destination, states):
     project = json.loads(project_path.read_text())
     manifest = json.loads(manifest_path.read_text())
     motion_project = any(clip["id"] == "dragged" for clip in project["animations"])
-    sample_states = () if motion_project else states
+    pickup_states = [name for name in ("running-left", "running-right", "tiptoe-left", "tiptoe-right")
+                     if name in manifest["states"]]
+    update_grip = motion_project and (not states or "dragged" in states or
+                                      any(s in states for s in pickup_states))
+    sample_states = list(states)
+    if update_grip and sample_states:
+        sample_states = list(dict.fromkeys([*states, "dragged", *pickup_states]))
     sheets = json.loads(subprocess.check_output([
         "node", str(Path(__file__).with_name("poses.mjs")), str(project_path), str(manifest_path), *sample_states
     ]))
-    if (project["width"], project["height"]) != (CELL, CELL):
+    if (project["width"], project["height"]) != (CELL, CELL) or (
+            manifest["frameWidth"], manifest["frameHeight"]) != (CELL, CELL):
         raise ValueError("Expected a 384 × 384 project.")
     textures = {}
     for image in project["images"]:
         data = base64.b64decode(image["src"].split(",", 1)[1])
         textures[image["id"]] = np.array(Image.open(io.BytesIO(data)).convert("RGBa"))
     origin = [project["originX"], project["originY"]]
-    if motion_project:
+    if update_grip:
         setup = sheets.pop("setupPose")
         drag = manifest["states"]["dragged"]
         neutral = sheets["dragged"][drag["dragNeutralFrame"]]
         drag["dragGripOffsets"] = grip_offsets(sheets["dragged"], drag["dragNeutralFrame"], textures, origin)
         # Register the first pickup too, including grabs on a shoe halfway through its stride.
-        sources = {"idle": [setup], **{n: sheets[n] for n in ("running-left", "running-right")}}
-        drag["dragPickupOffsets"] = {
+        sources = {"idle": [setup], **{n: sheets[n] for n in pickup_states}}
+        drag.setdefault("dragPickupOffsets", {}).update({
             name: [grip_offsets([source, neutral], 0, textures, origin)[1] for source in poses]
             for name, poses in sources.items()
-        }
+        })
     for name in states or sheets:
         if name not in sheets:
             raise ValueError(f"No editable clip for {name} in {project_path.name}.")
         frames = sheets[name]
         state = manifest["states"][name]
-        if len(frames) != state["frames"] or len(frames) != 30:
-            raise ValueError(f"Expected 30 cells for {name}.")
+        if len(frames) != state["frames"] or not 1 <= len(frames) <= state["columns"] * state["rows"]:
+            raise ValueError(f"Invalid number of cells for {name}.")
+        measure = "headHitRegion" in state or (manifest["version"] >= 4 and name in HEAD_STATES)
+        inspect = stable_frames(state, name) if measure else ()
+        samples = {}
         sheet = Image.new("RGBA", (CELL * state["columns"], CELL * state["rows"]))
         for index, parts in enumerate(frames):
             canvas = Image.new("RGBA", (CELL * SCALE, CELL * SCALE))
+            head_mask = None
             for part in parts:
-                draw_mesh(canvas, part, textures[part["image"]], origin)
+                rendered = draw_mesh(canvas, part, textures[part["image"]], origin)
+                if index not in inspect or rendered is None:
+                    continue
+                layer, xy = rendered
+                if part["slot"] == "head":
+                    points = part["headPoints"]
+                    head_mask = Image.new("L", canvas.size)
+                    head_mask.paste(layer.getchannel("A"), xy)
+                elif head_mask is not None and part["slot"] not in ("eyes", "mouth"):
+                    head_mask.paste(0, (*xy, xy[0] + layer.width, xy[1] + layer.height), layer.getchannel("A"))
+            if index in inspect:
+                if head_mask is None:
+                    raise ValueError(f"Missing head slot in {name}[{index}]")
+                samples[index] = points, np.array(head_mask.resize((CELL, CELL), Image.Resampling.LANCZOS))
             cell = canvas.resize((CELL, CELL), Image.Resampling.LANCZOS)
             sheet.paste(cell, (index % state["columns"] * CELL, index // state["columns"] * CELL))
-        path = destination / state["sheet"]
+        relative = state["sheet"]
+        if (not relative.strip() or relative.startswith(("/", "~")) or "\\" in relative or
+                "\0" in relative or ".." in Path(relative).parts):
+            raise ValueError(f"Unsafe sheet path for {name}: {relative!r}")
+        path = destination / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        from_pillow(sheet).save(path, quality=-1, enc_params={"preset": "medium", "chroma": "444"})
-        decoded = open_heif(path).to_pillow()
+        yawn = (state.get("slices") or {}).get("yawn")
+        if name == "rain-shelter" or (name == "sleeping" and yawn):
+            save_legacy_colors(sheet, path, state, yawn["startFrame"] if yawn else None)
+        else:
+            from_pillow(sheet).save(path, quality=-1, chroma=444, enc_params={"preset": "medium"},
+                                    color_primaries=1, transfer_characteristics=13, matrix_coefficients=6,
+                                    full_range_flag=1, save_nclx_profile=True)
+        encoded = open_heif(path)
+        if encoded.info.get("chroma") != 444 or encoded.size != sheet.size:
+            raise ValueError(f"Wrong encoded chroma or sheet dimensions for {name}.")
+        decoded = encoded.to_pillow()
         if not np.array_equal(np.array(decoded.getchannel("A")), np.array(sheet.getchannel("A"))):
             raise ValueError(f"Alpha changed after encoding {name}.")
+        print(f"{name}: {len(frames)} cells, {decoded.width} x {decoded.height}, 4:4:4, 0 alpha differences", flush=True)
+        if samples:
+            state["headHitRegion"], report = measure_head(samples, decoded, state, CELL, name)
+            print(json.dumps(dict(state=name, headHitRegion=state["headHitRegion"], **report)), flush=True)
         if name == "idle":
             animation = APNG()
-            for index, duration in enumerate(state["frameDurationsMs"]):
+            for index, duration in enumerate(state["frameDurationsMs"][:30]):
                 x, y = index % state["columns"] * CELL, index // state["columns"] * CELL
                 frame = decoded.crop((x, y, x + CELL, y + CELL))
                 data = io.BytesIO()
@@ -108,10 +183,27 @@ def export(project_path, manifest_path, destination, states=()):
                 animation.append(PNG.from_bytes(data.getvalue()), delay=duration, delay_den=1000,
                                  blend_op=0, depose_op=0)
             animation.save(str(destination / "miko-fox-animated.png"))
-    if motion_project:
+    if update_grip or any("headHitRegion" in manifest["states"][n] for n in (states or sheets)):
         (destination / manifest_path.name).write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False, separators=(",", " : "), sort_keys=True) + "\n"
         )
+
+
+def export(project_path, manifest_path, destination, states=()):
+    destination.mkdir(parents=True, exist_ok=True)
+    # A failed slice or alpha check must not replace a working asset pack.
+    with TemporaryDirectory(dir=destination) as scratch:
+        staging = Path(scratch)
+        bake(project_path, manifest_path, staging, states)
+        files = sorted((p for p in staging.rglob("*") if p.is_file()),
+                       key=lambda p: p.name == manifest_path.name)
+        outputs = [(p, destination / p.relative_to(staging)) for p in files]
+        for _, output in outputs:
+            if destination.resolve() not in output.resolve().parents:
+                raise ValueError(f"Output escapes the asset directory: {output}")
+        for source, output in outputs:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            source.replace(output)
 
 
 if __name__ == "__main__":

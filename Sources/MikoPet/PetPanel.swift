@@ -4,7 +4,7 @@ import Foundation
 import MikoPetCore
 
 @MainActor
-final class PetPanel: NSPanel {
+class PetPanel: NSPanel {
     init(contentRect: NSRect) {
         super.init(
             contentRect: contentRect,
@@ -33,12 +33,14 @@ final class PetPanel: NSPanel {
 final class PetContentView: NSView {
     var onSingleClick: (() -> Void)?
     var onDoubleClick: (() -> Void)?
+    var onPanelPointerEntered: (() -> Void)?
     var onHoverEnter: (() -> Void)?
     var onHoverExit: (() -> Void)?
-    var onDragBegan: ((Double, CGPoint) -> Void)?
-    var onDragMoved: ((CGPoint, Double) -> Void)?
+    var onDragBegan: ((Double, CGPoint, Double) -> Void)?
+    var onDragMoved: ((CGPoint, Double, Double) -> Void)?
     var onDragEnded: ((CGPoint) -> Void)?
     var onRequestContextMenu: (() -> NSMenu)?
+    var screenMouseLocation: () -> CGPoint = { NSEvent.mouseLocation }
 
     private let spriteLayer = CALayer()
     private var spriteOffset = CGPoint.zero
@@ -46,8 +48,9 @@ final class PetContentView: NSView {
     private var badgeImageCache: [PetBadge: CGImage] = [:]
     private var currentBadge: PetBadge?
 
+    var manifest: AnimationManifest?
     private var hoverImage: CGImage?
-    private var displayedState: PetStateName = .idle
+    private(set) var displayedState: PetStateName = .idle
     private var trackingArea: NSTrackingArea?
     private(set) var isTrackingLeftMouse = false
     private var didStartDragging = false
@@ -79,6 +82,8 @@ final class PetContentView: NSView {
         rootLayer.addSublayer(spriteLayer)
 
         badgeLayer.contentsGravity = .resizeAspect
+        badgeLayer.magnificationFilter = .linear
+        badgeLayer.minificationFilter = .trilinear
         badgeLayer.actions = noImplicitAnimations
         badgeLayer.isHidden = true
         rootLayer.addSublayer(badgeLayer)
@@ -141,6 +146,11 @@ final class PetContentView: NSView {
         CATransaction.commit()
     }
 
+    func setBadgeImages(_ images: [PetBadge: CGImage]) {
+        badgeImageCache = images
+        if let currentBadge { badgeLayer.contents = renderedBadgeImage(for: currentBadge) }
+    }
+
     func update(frameImage: CGImage?, state: PetStateName, badge: PetBadge?, spriteOffset: CGPoint = .zero) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -169,11 +179,11 @@ final class PetContentView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        trackHead(at: convert(event.locationInWindow, from: nil))
+        trackHead(at: convert(event.locationInWindow, from: nil), pointerEvent: true)
     }
 
     override func mouseMoved(with event: NSEvent) {
-        trackHead(at: convert(event.locationInWindow, from: nil))
+        trackHead(at: convert(event.locationInWindow, from: nil), pointerEvent: true)
     }
 
     func refreshHeadHover() {
@@ -181,33 +191,26 @@ final class PetContentView: NSView {
         trackHead(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 
-    private func trackHead(at point: CGPoint) {
-        guard !isTrackingLeftMouse else { return }
-        let frame = spriteLayer.frame
-        guard frame.contains(point), let image = hoverImage else {
+    private func trackHead(at point: CGPoint, pointerEvent: Bool = false) {
+        guard !didStartDragging else { return }
+        if !isPointInHead(at: point) {
             onHoverExit?()
-            return
+            if pointerEvent && !isTrackingLeftMouse { onPanelPointerEntered?() }
+        } else if !isTrackingLeftMouse {
+            onHoverEnter?()
         }
+    }
+
+    private func isPointInHead(at point: CGPoint) -> Bool {
+        let frame = spriteLayer.frame
+        guard frame.contains(point), let image = hoverImage else { return false }
         let x = (point.x - frame.minX) / frame.width
         let y = (frame.maxY - point.y) / frame.height
-        // Coordinates are in the untrimmed sprite cell. Seated poses carry the chin lower.
-        let chin: CGFloat
-        switch displayedState {
-        case .running, .waiting, .review, .failed: chin = 0.625
-        case .sleeping, .startled: chin = 0.59
-        case .sitting, .drinking: chin = 0.565
-        default: chin = 0.52
-        }
-        let dx = (x - 0.48) / 0.28
-        let dy = (y - (chin - 0.22)) / 0.23
-        let ears = y < chin - 0.24 && (0.24...0.65).contains(x)
-        guard y <= chin, (ears || dx * dx + dy * dy < 1),
+        let region = manifest?.resolvedHeadHitRegion(for: displayedState) ?? .fallback(for: displayedState)
+        guard region.contains(normalizedPoint: CGPoint(x: x, y: y)),
               let pixel = image.cropping(to: CGRect(x: floor(x * CGFloat(image.width)),
                                                     y: floor(y * CGFloat(image.height)), width: 1, height: 1))
-        else {
-            onHoverExit?()
-            return
-        }
+        else { return false }
 
         // Test the displayed HEIC's alpha so space between the ears and around the hair stays inert.
         var rgba = [UInt8](repeating: 0, count: 4)
@@ -217,7 +220,7 @@ final class PetContentView: NSView {
                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
             ctx?.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         }
-        if rgba[3] >= 128 { onHoverEnter?() } else { onHoverExit?() }
+        return rgba[3] >= 128
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -232,8 +235,9 @@ final class PetContentView: NSView {
         guard let window else { return }
         isTrackingLeftMouse = true
         didStartDragging = false
-        dragStartScreenPoint = NSEvent.mouseLocation
+        dragStartScreenPoint = screenMouseLocation()
         let local = convert(event.locationInWindow, from: nil)
+        trackHead(at: local)
         gripFraction = CGPoint(x: local.x / bounds.width, y: 1 - local.y / bounds.height)
         dragStartWindowOrigin = window.frame.origin
         lastDirectionAnchorX = dragStartScreenPoint.x
@@ -241,18 +245,19 @@ final class PetContentView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard isTrackingLeftMouse, window != nil else { return }
-        let currentPoint = NSEvent.mouseLocation
+        let currentPoint = screenMouseLocation()
         let totalDX = currentPoint.x - dragStartScreenPoint.x
         let totalDY = currentPoint.y - dragStartScreenPoint.y
 
         if !didStartDragging {
             let distance = hypot(Double(totalDX), Double(totalDY))
             guard distance >= PetStateController.defaultDragThreshold else {
+                trackHead(at: convert(event.locationInWindow, from: nil))
                 return
             }
             didStartDragging = true
             lastDirectionAnchorX = currentPoint.x
-            onDragBegan?(Double(totalDX), gripFraction)
+            onDragBegan?(Double(totalDX), gripFraction, Double(currentPoint.x))
         }
 
         let proposedOrigin = CGPoint(
@@ -263,7 +268,7 @@ final class PetContentView: NSView {
         if abs(incrementalDX) >= PetStateController.defaultDirectionDeadzone {
             lastDirectionAnchorX = currentPoint.x
         }
-        onDragMoved?(proposedOrigin, incrementalDX)
+        onDragMoved?(proposedOrigin, incrementalDX, Double(currentPoint.x))
     }
 
     override func mouseUp(with event: NSEvent) {

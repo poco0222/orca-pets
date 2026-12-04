@@ -4,11 +4,13 @@ from bisect import bisect_right
 from itertools import accumulate
 import json
 from pathlib import Path
+import shutil
 import subprocess
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from pillow_heif import open_heif
 
+from head_region import stable_frames
 from replay import FPS, SCALE, SIDE, font, pointer
 from replay_standing import run_clip
 
@@ -27,15 +29,16 @@ class Track:
 
 def sleep_track(states, click_frame):
     sleep = states['sleeping']
-    start = sleep['loopStartFrame']
-    if not start <= click_frame < sleep['frames']:
+    loop = stable_frames(sleep)
+    start = loop.start
+    if click_frame not in loop:
         raise ValueError('Choose a frame inside the sleeping loop.')
     durations = sleep['frameDurationsMs']
     entrance = sum(durations[:start])
-    breath = sum(durations[start:])
+    breath = sum(durations[start:loop.stop])
     # Mouse-up lands halfway through the requested cell, after two complete breaths.
     sleep_ms = entrance + 2 * breath + sum(durations[start:click_frame]) + durations[click_frame] // 2
-    sleeping = run_clip(states, 'sleeping', sleep_ms)
+    sleeping = run_clip({**states, 'sleeping': {**sleep, 'frames': loop.stop}}, 'sleeping', sleep_ms)
     assert sleeping[-1][:2] == ('sleeping', click_frame)
     wake_ms = sum(states['startled']['frameDurationsMs'])
     wake = run_clip(states, 'startled', wake_ms)
@@ -84,10 +87,26 @@ def film(destination, width, duration, paint):
     command = ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-r', str(FPS),
                '-s', f'{base.width}x{base.height}', '-i', '-', '-an', '-c:v', 'libx264', '-crf', '15',
                '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(destination)]
-    with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
+    def frames():
         for tick in range((duration * FPS + 999) // 1000):
             frame = base.copy()
             paint(frame, tick * 1000 / FPS)
+            yield frame
+
+    if not shutil.which('ffmpeg'):
+        import cv2
+        import numpy as np
+        video = cv2.VideoWriter(str(destination), cv2.VideoWriter_fourcc(*'avc1'), FPS, base.size)
+        if not video.isOpened():
+            raise RuntimeError('H.264 encoding requires FFmpeg or an OpenCV video backend.')
+        try:
+            for frame in frames():
+                video.write(cv2.cvtColor(np.asarray(frame), cv2.COLOR_RGB2BGR))
+        finally:
+            video.release()
+        return
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
+        for frame in frames():
             encoder.stdin.write(frame.tobytes())
         encoder.stdin.close()
         if encoder.wait():
@@ -99,7 +118,11 @@ def export(directory, click_frame=None):
     manifest = json.loads((ROOT / 'Assets/miko-animations.json').read_text())
     states = manifest['states']
     sprites = read_cells(manifest)
-    title, caption = font(12), font(10)
+    try:
+        title, caption = font(12), font(10)
+    except StopIteration:
+        title, caption = (ImageFont.truetype('/System/Library/Fonts/STHeiti Light.ttc', size * SCALE)
+                          for size in (12, 10))
 
     def panel(canvas, cell, center, heading, status):
         sprite = sprites[cell]
@@ -127,12 +150,13 @@ def export(directory, click_frame=None):
 
     film(directory / 'Miko-Sitting-Tea-128pt.mp4', 352, pair_ms, sitting_and_tea)
 
-    first = states['sleeping']['loopStartFrame']
-    click_frame = (first + 29) // 2 if click_frame is None else click_frame
+    loop = stable_frames(states['sleeping'])
+    first = loop.start
+    click_frame = (first + loop.stop - 1) // 2 if click_frame is None else click_frame
     track, lead, click, restored = sleep_track(states, click_frame)
     durations = states['sleeping']['frameDurationsMs']
     asleep = lead + sum(durations[:first])
-    breath = sum(durations[first:])
+    breath = sum(durations[first:loop.stop])
 
     def sleeping_and_waking(canvas, ms):
         cell = track.at(ms)

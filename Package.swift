@@ -50,7 +50,7 @@ let package = Package(
         ),
         .testTarget(
             name: "MikoPetTests",
-            dependencies: ["MikoPetCore", "MikoMotion"],
+            dependencies: ["MikoPet", "MikoPetCore", "MikoMotion"],
             path: "Tests/MikoPetTests",
             swiftSettings: testSwiftSettings
         ),

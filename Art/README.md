@@ -1,15 +1,20 @@
 # Miko 待机、敲键与工作状态
 
-用 OpenBone 打开同目录的 `Miko-Idle-Work.obone`。工程内嵌角色贴图。六个时间轴共用一套骨骼，站姿、头部、耳朵、发梢和尾巴沿用认可版跳跃的绑定。
+用 OpenBone 打开同目录的 `Miko-Idle-Work.obone`。工程内嵌角色贴图。十一条时间轴共用一套骨骼，站姿、头部、耳朵、发梢和尾巴沿用认可版跳跃的绑定。
 
 | 时间轴 | 输出图集与帧号（从 0 开始） | 播放方式 |
 | --- | --- | --- |
-| idle | idle 0–29 | 0–26 为一次呼吸。27–29 为可选的轻眨眼，由播放器按呼吸次数插入。 |
+| idle | idle 0–29（6×7 共 42 帧主段） | 0–26 为一次呼吸。27–29 为主轻眨眼，由播放器按呼吸次数非均匀穿插。 |
+| idle-double-blink | idle 30–36（`slices.doubleBlink`） | 连续轻眨两下子切片，由 `SpriteAnimator` 按种子概率穿插后直接回第 0 格。 |
+| idle-ear-twitch | idle 37–41（`slices.earTwitch`） | 单侧狐耳轻抖子切片，按种子概率穿插后直接回第 0 格。 |
+| notice | notice 0–7（4×2 共 8 帧，264 ms） | 站姿待机收到异步信号时的起念挑耳偏头段，结束后接坐下或目标态；键鼠与 L1 敲键零延迟跳过。 |
 | work | running 0–23 | Orca 工作时循环播放。真实按键选择 0、6、10、12、22，随后按清单选取回弹帧。 |
-| sit | running 24–29 | 待机进入工作时正放，工作返回待机时倒放。 |
+| sit | running 24–29 | 待机进入工作（含 `work-intense`）时正放，工作返回待机时倒放。 |
+| work-intense | work-intense 0–23（6×4 共 24 帧，748 ms） | `All Workspaces` 完整观测下 ≥3 工作区并发时切换的飞机耳高频敲键循环，与 `running` 共用 `sit` 过渡。 |
 | waiting | waiting 0–29 | 0–14 停手、抬眼，15–29 循环停顿和眨眼。等待输入、阻塞或待授权时显示。 |
 | review | review 0–29 | 成功完成且未读时举起完成稿。最后一格保持到已读或其他状态接管。 |
 | failed | failed 0–29 | 新的失败或中断提醒触发。先停手，两耳随后垂下，末格保持到提醒解除，默认 7 秒。 |
+| rain-shelter | rain-shelter 0–29（6×5 共 30 帧，2460 ms） | 10 分钟内累计 ≥2 次独立失败边沿的连环阵雨提醒态。首拍承接当前敲键姿态，浮现头顶迷你雷云并撑起翠绿荷叶小伞，末格保持到提醒解除，头区自动排除伞与雷云。 |
 
 从敲键切入这三段时，播放器用屏幕上实际的按键或回弹姿势占据第 0 格的时长。相同的失败提醒被鼠标互动或等待状态盖住后，会从保存的位置接续。
 
@@ -32,7 +37,7 @@ build/miko-art-venv/bin/python Art/Export/export.py Art/Miko-Idle-Work.obone Ass
 
 可在命令末尾加上 `--states waiting review failed` 单独导出这三段。
 
-完整导出包含五张 2304 × 1920 的透明 HEIC 和一张待机参考 APNG。每张图集横向 6 格、纵向 5 格，每格 384 × 384。调整剪辑节奏时，应同时更新清单中的时长并重新导出。
+导出器支持变长网格与清单 `slices` 子切片拼接（每格 `384 × 384`，`3×` 超采样透明 HEIC，4:4:4 无损 Alpha 校验），并通过 `Art/Export/head_region.py` 自动从 `head`/`earL`/`earR` 权重顶点推导并按成片 Alpha 复核 `headHitRegion` 写回 v4 清单；导出 `idle` 时同时生成仅含 0–29 帧基础呼吸与单眨的 `miko-fox-animated.png`。调整剪辑节奏时，应同时更新清单中的时长并重新导出。
 
 ## 走路与被拎起
 
@@ -43,6 +48,9 @@ build/miko-art-venv/bin/python Art/Export/export.py Art/Miko-Idle-Work.obone Ass
 | running-left / running-right | 0–23 | 一圈两步，默认 128 pt 时整圈 20.8 pt，每步 10.4 pt。按窗口横移距离选帧。 |
 | running-left / running-right | 24–29 | 进入该方向前的 240 ms 转身。窗口在边缘停住，让重心先移到支撑腿，尾巴最后回正。 |
 | dragged | 0–29 | 第 14 格为垂直悬停。0 和 29 分别是脚和尾巴向左、向右摆到最远的姿势。鼠标速度和方向驱动阻尼摆动。反向时，尾巴从背后绕到另一侧，停稳后停止动画计时。 |
+| landing / landing-stumble | landing 0–11（`slices.standard`）、12–29（`slices.stumble`） | 两段首格均对齐 `dragged[14]` 中性悬停姿、末格收回 `idle[0]` 站姿。拖拽松手在面板内原地起播标准屈膝回弹（480 ms），15% 概率触发可爱坐倒起身变体（820 ms），不改写保存坐标。 |
+| edge-peek-left / edge-peek-right | 0–8 探出、9–29 搭边观察循环 | 全桌面模式拖至无侧 Dock 且非邻屏接缝的物理左右屏边 ≤ 8 pt 时临时贴齐 0 pt 展示半脸观察，退出时倒放 8→1 并恢复原落点。 |
+| tiptoe-left / tiptoe-right | 0–23 轻步循环、24–29 边缘转身 | 深夜或低电量抱尾轻步慢走（16 pt/s），每圈两步严格对齐 `MikoMotion` 62.4 px 步长，并纳入 `dragged.dragPickupOffsets` 5 组抓点来源。 |
 
 导出前先按上文安装 OpenBone 和 Python 依赖。在仓库根目录执行下面的导出命令。
 
@@ -50,7 +58,7 @@ build/miko-art-venv/bin/python Art/Export/export.py Art/Miko-Idle-Work.obone Ass
 python3 Art/Export/export.py Art/Miko-Walk-Carry.obone Assets/miko-animations.json build/miko-motion
 ```
 
-将输出的三张图集和 `miko-animations.json` 一起复制到 `Assets` 对应位置。导出器按中立姿势的可见贴图，生成每一格的抓点位移，连同图集一起更新清单。
+将输出的图集和 `miko-animations.json` 一起复制到 `Assets` 对应位置。导出器按中立姿势的可见贴图，生成 `dragged` 每格及 5 组起拎源（`idle`、`running-left`、`running-right`、`tiptoe-left`、`tiptoe-right`）的抓点位移，连同图集一起更新清单。
 
 两段预览使用应用的 C 运动计算和发布图集。离线桌面输入为 26 pt/s 的 3.2 秒散步，以及带有鼠标停顿和松手事件的一次拖拽。可用以下命令重播，需要 C 编译器和 FFmpeg。
 
@@ -69,6 +77,8 @@ python3 Art/Export/replay.py build/miko-previews
 | stretching | 0–29，最高处延长停顿 | 闲置活动或持续工作至少 10 秒后回到空闲 |
 | peeking | 0–9 举手托住脸，10–29 保持接触 | 闲置活动持续 6.5 秒，回待机时放下手 |
 | listening | 0–29 每圈两拍 | 闲置活动持续 7 秒 |
+| tail-grooming | 0–8 抱起大尾，9–29 顺毛梳理循环 | 闲置活动持续 8 秒，回待机时倒放 8→1 放回尾巴 |
+| sneak-snack / sneak-snack-hide | 0–8 掏出橡果糖，9–27 偷吃循环，28–35（`slices.hide`）快速藏糖立正 | 闲置活动持续 7 秒；自然到期倒放 8→1，面板视图内非头区鼠标进入触发 320 ms `hide` 藏糖立正 |
 
 重新导出五张图集和原速预览时，从仓库根目录执行以下命令。预览读取运行时图集，每个 128 pt 单元以 2× 像素输出。单击和鼠标轨迹是离线输入。
 
@@ -85,8 +95,10 @@ python3 Art/Export/replay_standing.py build/Miko-Standing-128pt.mp4
 | --- | --- | --- |
 | sitting | 0–12 屈膝坐下并松肩，13–29 呼吸、移开视线并眨眼 | 只循环坐稳段。活动结束回待机时倒放坐下段起身。 |
 | drinking | 0–8 坐下取杯，9–10 捧稳，11–17 抬杯，18–20 贴嘴轻倾，21–26 放低，27–29 停留 | 取杯只演一次。喝一口用 3.74 秒，8 秒的闲置活动能喝两口，收杯后起身。 |
-| sleeping | 0–7 屈膝伸手，8–10 接住收指，11–16 拢进怀里并用另一只手托住，17–20 脸颊靠稳并闭眼，21–29 熟睡 | 入睡段 2.285 秒，之后每 2.72 秒呼吸一轮。光标移到头上仍可单击惊醒。 |
+| sleeping / sleeping-yawn | 0–20 抱尾入睡、21–29 熟睡呼吸，30–41（`slices.yawn`）睡前掩嘴打哈欠（6×7 共 42 帧） | 入睡前先播 1.53 秒哈欠前摇并衔接 0–20 抱尾，之后仅在 21–29 呼吸循环。光标移到头上仍可单击惊醒。 |
 | startled | 0 承接熟睡，1–4 竖耳睁眼并抬头，4–9 先后松手，10–13 尾巴回落、手掌落膝，14–17 扶膝承重，18–29 起身站稳 | 睡眠中单击后播放一次，2.03 秒后由现有状态控制器恢复当前状态。 |
+| drowsy-sit | 0–9 迷糊坐下，10–29 扶颊、慢眨与轻晃循环 | 惊醒结束 3 秒内未被摸头安抚时播放 6 秒缓神，回待机时倒放 9→1 起身。 |
+| pouting | 0–8 侧身背手鼓腮，9–29 轻哼、耳动与偷瞄循环 | 60 秒内累计 ≥2 次粗暴打断触发 15 秒小赌气态；头部连续悬停满 2 秒破功和好，结束时倒放 8→1 回正。 |
 
 在仓库根目录执行以下命令可重导图集和两段 128 pt 离线回放。预览以 2× 像素、60 fps 录制，按清单中的逐格时长显示。睡眠片段在两轮完整呼吸后的第三轮模拟单击，默认模拟单击帧号 25（从 0 计数）。可给回放命令加上 `--click-frame 29`，指定熟睡段内的任一帧。
 
@@ -95,4 +107,4 @@ python3 Art/Export/export.py Art/Miko-Rest.obone Assets/miko-animations.json Ass
 python3 Art/Export/replay_rest.py build/miko-rest
 ```
 
-完整工程的另四个 OpenBone 文件分别包含跳跃（`Miko-Jump.obone`）、待机与工作状态（`Miko-Idle-Work.obone`）、散步与拖拽（`Miko-Walk-Carry.obone`）、站姿互动（`Miko-Standing.obone`）。应用运行时使用 `Assets/states` 下的 18 张透明 HEIC。
+完整工程的另四个 OpenBone 文件分别包含跳跃与翻盘欢呼小跳（`Miko-Jump.obone`：`jump` / `cheer-jump`）、待机与工作状态（`Miko-Idle-Work.obone`）、散步/踮步/贴边/拖拽与着陆（`Miko-Walk-Carry.obone`）、站姿互动（`Miko-Standing.obone`）。应用运行时使用 `Assets/states` 下的 31 张透明 HEIC（18 个核心态 + 13 个 v4 可选扩展态）与 4 枚手绘角标 PNG。

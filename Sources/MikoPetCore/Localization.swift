@@ -86,6 +86,19 @@ public struct AppStrings: Equatable, Sendable {
         switch state {
         case .idle:
             return pick(zh: "待机", en: "idle")
+        case .notice: return pick(zh: "起念察觉", en: "notice")
+        case .workIntense: return pick(zh: "高频疾打", en: "work-intense")
+        case .landing: return pick(zh: "松手着陆", en: "landing")
+        case .drowsySit: return pick(zh: "迷糊缓神", en: "drowsy-sit")
+        case .pouting: return pick(zh: "背手赌气", en: "pouting")
+        case .rainShelter: return pick(zh: "撑伞避雨", en: "rain-shelter")
+        case .cheerJump: return pick(zh: "翻盘欢呼", en: "cheer-jump")
+        case .tailGrooming: return pick(zh: "抱尾梳毛", en: "tail-grooming")
+        case .sneakSnack: return pick(zh: "偷吃橡果糖", en: "sneak-snack")
+        case .edgePeekLeft: return pick(zh: "左屏边探头", en: "edge-peek-left")
+        case .edgePeekRight: return pick(zh: "右屏边探头", en: "edge-peek-right")
+        case .tiptoeLeft: return pick(zh: "向左轻步", en: "tiptoe-left")
+        case .tiptoeRight: return pick(zh: "向右轻步", en: "tiptoe-right")
         case .runningRight:
             return pick(zh: "向右散步", en: "running-right")
         case .runningLeft:
@@ -164,6 +177,22 @@ public struct AppStrings: Equatable, Sendable {
         }
     }
 
+    public var audioActivityHint: String { pick(zh: "音频活跃伴听", en: "Audio Activity Hint") }
+    public var companionJournal: String { pick(zh: "陪伴手账", en: "Companion Journal") }
+    public var recordCompanionJournal: String { pick(zh: "记录陪伴手账", en: "Record Companion Journal") }
+    public var clearCompanionJournal: String { pick(zh: "清空陪伴手账", en: "Clear Companion Journal") }
+
+    public func journalStatistics(_ journal: CompanionJournalSnapshot) -> [String] {
+        [
+            pick(zh: "相伴 \(journal.companionDays) 天", en: "Days together: \(journal.companionDays)"),
+            pick(zh: "摸头 \(journal.headPats) 次", en: "Head pats: \(journal.headPats)"),
+            pick(zh: "见证完成稿 \(journal.completionsWitnessed) 次", en: "Completions witnessed: \(journal.completionsWitnessed)"),
+            pick(zh: "见证翻盘 \(journal.comebacksWitnessed) 次", en: "Comebacks witnessed: \(journal.comebacksWitnessed)"),
+            pick(zh: "一起喝茶 \(journal.drinksShared) 次", en: "Drinks shared: \(journal.drinksShared)")
+        ]
+    }
+
+    public var clearGreetingHistory: String { pick(zh: "清空重逢记录", en: "Clear Greeting History") }
     public var keyboardRhythmSync: String { pick(zh: "键盘敲击节奏同步", en: "Keyboard Rhythm Sync") }
     public var enhancedOrcaTracking: String { pick(zh: "辅助功能窗口增强 (AX)", en: "Enhanced Orca Tracking (AX)") }
 
