@@ -13,6 +13,10 @@ final class M10Panel: PetPanel {
 @MainActor
 final class M10Desktop {
     final class Clock { var now = 0.0 }
+    static let sharedSheet = Result {
+        try SpriteSheet(assets: AssetResolver.loadAssets(in: m10Assets), maxCachedStates: 31)
+    }
+
     let clock = Clock()
     let app: AppDelegate
     let prefs: PetPreferences
@@ -35,7 +39,7 @@ final class M10Desktop {
         app = AppDelegate(preferences: prefs, idleEngine: engine, monotonicNow: { clock.now })
         let frame = CGRect(x: 200, y: 180, width: 800, height: 520)
         screens = [.init(frame: frame, visibleFrame: frame, isPrimary: true)]
-        sheet = try SpriteSheet(assets: AssetResolver.loadAssets(in: m10Assets))
+        sheet = try Self.sharedSheet.get()
         app.setupPetPanel(sheet: sheet, panel: panel)
         view = try #require(panel.contentView as? PetContentView)
         refresh()

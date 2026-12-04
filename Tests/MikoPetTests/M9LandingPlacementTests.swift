@@ -29,10 +29,8 @@ struct M9LandingPlacementTests {
         prefs.isOrcaSyncPaused = true
         prefs.recordVisiblePresence(at: Date())
         let app = AppDelegate(preferences: prefs)
-        let assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Assets")
         let panel = LandingPanel(contentRect: CGRect(x: 0, y: 0, width: prefs.sizePreset.points, height: prefs.sizePreset.points))
-        app.setupPetPanel(sheet: try SpriteSheet(assets: AssetResolver.loadAssets(in: assets)), panel: panel)
+        app.setupPetPanel(sheet: try M10Desktop.sharedSheet.get(), panel: panel)
         defer { app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)) }
         let view = try #require(panel.contentView as? PetContentView)
         let desktop = CGRect(x: 0, y: 0, width: 1200, height: 900)
