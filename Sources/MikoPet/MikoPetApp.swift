@@ -1802,7 +1802,11 @@ struct MikoPetApp {
         let delegate = AppDelegate()
         app.delegate = delegate
 
-        withExtendedLifetime(delegate) {
+        signal(SIGTERM, SIG_IGN)
+        let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        termination.setEventHandler { NSApplication.shared.terminate(nil) }
+        termination.resume()
+        withExtendedLifetime((delegate, termination)) {
             app.run()
         }
     }

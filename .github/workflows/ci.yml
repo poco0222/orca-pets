@@ -37,7 +37,10 @@ jobs:
           swift --version
 
       - name: Lint shell scripts
-        run: bash -n Scripts/build_app.sh Scripts/setup_local_signing.sh
+        run: |
+          for script in Scripts/build_app.sh Scripts/setup_local_signing.sh Scripts/install_app.sh; do
+            bash -n "$script" || exit 1
+          done
 
       - name: Build and test
         run: swift test -Xswiftc -warnings-as-errors

@@ -138,7 +138,7 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 - **设置窗口授权引导、双语界面与签名说明**（`Sources/MikoPetCore/Localization.swift`、`Sources/MikoPet/MikoPetApp.swift`、`Sources/MikoPet/PrivacyPermissions.swift`）：
   - 「设置… → 常规外观」提供 `语言 / Language` 选项（默认`跟随系统`，支持随时切换`简体中文` / `English` 并持久化，即时生效无需重启），覆盖全部菜单项、状态头、尺寸档位、可选增强状态与引导文案。
   - 「设置… → 隐私与增强」显示实时状态，提供显式授权请求、一键打开系统设置（深链失败自动展示手动路径）及 Input Monitoring 重启生效说明。
-  - 若使用默认 ad-hoc 签名重编应用，CDHash 变化可能导致已授 L1/L2 权限失效；长期使用可选权限时建议先按 `Scripts/setup_local_signing.sh --help` 配置持久化本地签名证书，并在固定安装路径下构建。
+  - 若使用默认 ad-hoc 签名重编应用，CDHash 变化可能导致已授 L1/L2 权限失效；长期使用可选权限时建议先按 `Scripts/setup_local_signing.sh --create` 配置持久化本地签名证书，再通过 `Scripts/install_app.sh` 安装并原地更新至 `/Applications/MikoPet.app`（详见 [docs/changes/app-icon-and-local-install.md](docs/changes/app-icon-and-local-install.md)）。
 
 ## 已确认的 v1 产品决策
 
@@ -160,11 +160,16 @@ bash Scripts/build_app.sh
 # 指定签名身份（可选）
 SIGN_IDENTITY="MikoPet Local Dev" bash Scripts/build_app.sh
 
-# 4. 启动应用（零权限直接运行）
-open dist/MikoPet.app
+# 4. （可选）一次性创建持久化本地代码签名证书（保留 L1/L2 权限跨重建不重置，不会自动改动 Keychain）
+bash Scripts/setup_local_signing.sh --create
 
-# 5. （可选）查看或创建持久化本地代码签名证书说明（不会自动改动 Keychain）
-bash Scripts/setup_local_signing.sh --help
+# 5. 一键打包、验签、原子安装/原地更新到 /Applications/MikoPet.app 并重启（默认拒绝 ad-hoc 防冲掉授权）
+bash Scripts/install_app.sh
+# 如需安装到其他目录（例如 ~/Applications）或仅替换不重启：
+bash Scripts/install_app.sh --dest ~/Applications --no-launch
+
+# 6. 仅直接运行仓库内的 dist 产物（零权限快速试跑）
+open dist/MikoPet.app
 ```
 
 ## 隐私红线
