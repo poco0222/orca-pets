@@ -551,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : previewFailureID
     }
 
-    private func syncPresentation(resetAnimationIfSame: Bool) {
+    private func syncPresentation(resetAnimationIfSame: Bool, skipPoseRelease: Bool = false) {
         guard var animator else { return }
         let changedStep = director.currentStep != stateController.directorStep
         if changedStep { stateController.setDirectorStep(director.currentStep) }
@@ -560,6 +560,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let changed = stateController.applyPresentation(to: &animator, resetIfSame: restart,
             failureAlertID: currentFailurePlaybackID, allowStandingNotice: canPresentDirector,
             allowLandingStumble: previewStateOverride == nil)
+        let skippedRelease = skipPoseRelease && animator.skipPoseRelease()
         grumpiness.noteSleeping(stateController.isSleeping, now: monotonicNow())
         self.animator = animator
         if previousState != .drinking, animator.state == .drinking {
@@ -570,7 +571,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             updateSettingsWindow()
         }
 
-        if changed { stopFrameTimer() }
+        if changed || skippedRelease { stopFrameTimer() }
         renderCurrentFrame()
         scheduleNextFrameIfNeeded()
     }
@@ -1411,7 +1412,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if previousSource != placementSource && decision.frame != nil {
             if placementSource == .temporaryBesideSettings || previousSource == .temporaryBesideSettings {
                 resetPanelActivities()
-                syncPresentation(resetAnimationIfSame: false)
+                syncPresentation(resetAnimationIfSame: false,
+                                 skipPoseRelease: previousSource == .normal && placementSource == .temporaryBesideSettings)
             } else {
                 petView?.cancelActiveDrag()
             }

@@ -221,8 +221,17 @@ public struct SpriteAnimator: Equatable, Sendable {
     public mutating func cancelEdgePeek() {
         guard isDisplayingEdgePeek else { return }
         setState(.idle)
+        skipPoseRelease()
+    }
+
+    @discardableResult
+    public mutating func skipPoseRelease() -> Bool {
+        guard releasingPose != nil else { return false }
         releasingPose = nil
+        finishingSip = false
+        sliceEnd = nil
         frameIndex = 0
+        return true
     }
 
     private mutating func finishNotice() {

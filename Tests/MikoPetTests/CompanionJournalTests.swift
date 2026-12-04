@@ -184,7 +184,10 @@ struct CompanionJournalTests {
         if activity == .edgePeekLeft { scene.drag(to: CGPoint(x: 206, y: 300)) }
         for _ in 0..<8 where scene.view.displayedState == .notice { try #require(scene.app.frameTimer).fire() }
         #expect(scene.view.displayedState == activity)
+        let model = try #require(scene.app.settingsController(on: nil)?.model)
         let savedOrigin = scene.prefs.desktopOrigin
+        let dockOffset = CGPoint(x: 13, y: 27)
+        scene.prefs.orcaDockOffset = dockOffset
         let before = scene.prefs.companionJournal
         let screen = try #require(scene.screens.first).visibleFrame
         let anchor = try #require(SettingsWindowAnchor(window: screen.insetBy(dx: 160, dy: 80), screen: screen,
@@ -192,11 +195,15 @@ struct CompanionJournalTests {
         scene.prefs.displayMode = .dockToOrca
         scene.app.refreshPlacementAndVisibility(precomputedDockResolution: (.notRunning, scene.screens, .notRunning),
                                                 settingsAnchor: anchor)
+        #expect(scene.view.displayedState == .idle && model.snapshot.displayedState == .idle)
+        #expect(scene.view.layer?.sublayers?.first?.contents as AnyObject? === scene.sheet.frame(for: .idle, index: 0))
+        #expect(scene.app.poutingTimer == nil && model.snapshot.temporary)
         scene.clock.now += 200
         scene.app.syncIdleCompanion(advanceNow: true)
         #expect(scene.view.displayedState == .idle && scene.app.poutingTimer == nil && !scene.view.allowsDragging)
         #expect(scene.panel.frame == anchor.petFrame(size: scene.panel.frame.size))
-        #expect(scene.prefs.desktopOrigin == savedOrigin && scene.prefs.companionJournal == before)
+        #expect(scene.prefs.desktopOrigin == savedOrigin && scene.prefs.orcaDockOffset == dockOffset)
+        #expect(scene.prefs.companionJournal == before)
     }
 
     @MainActor private func provokePouting(in scene: M10Desktop) throws {
@@ -207,14 +214,30 @@ struct CompanionJournalTests {
             scene.app.handleDragEnded(finalOrigin: point, precomputedDockResolution: (.notRunning, scene.screens, .notRunning))
             for _ in 0..<40 where scene.view.displayedState == .landing { try #require(scene.app.frameTimer).fire() }
         }
+        for _ in 0..<10 { try #require(scene.app.frameTimer).fire() }
         #expect(scene.view.displayedState == .pouting)
+    }
+
+    @MainActor @Test func poutingExpiresWithItsNormalRelease() throws {
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        try provokePouting(in: scene)
+        let frames = try scene.sheet.loadFrames(for: .pouting)
+        let loopStart = try #require(scene.sheet.manifest.state(for: .pouting)?.loopStartFrame)
+        scene.clock.now += 15
+        try #require(scene.app.poutingTimer).fire()
+        for index in (1..<loopStart).reversed() {
+            #expect(scene.view.displayedState == .pouting)
+            #expect(scene.view.layer?.sublayers?.first?.contents as AnyObject? === frames[index])
+            try #require(scene.app.frameTimer).fire()
+        }
+        #expect(scene.view.displayedState == .idle && scene.app.poutingTimer == nil)
     }
 
     @MainActor @Test func soothingHeadPatIsCountedOnce() throws {
         let scene = try M10Desktop()
         defer { scene.close() }
         try provokePouting(in: scene)
-        for _ in 0..<10 { try #require(scene.app.frameTimer).fire() }
         scene.panel.cursor = CGPoint(x: 189.0 / 3, y: 128 - 131.0 / 3)
         scene.view.refreshHeadHover()
         scene.clock.now += 2
