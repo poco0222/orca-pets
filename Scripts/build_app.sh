@@ -120,6 +120,18 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 </plist>
 EOF
 
+if [[ -f "${ASSETS_DIR}/AppIcon.png" ]]; then
+    ICONSET="${STAGING_DIR}/AppIcon.iconset"
+    mkdir "${ICONSET}"
+    for size in 16 32 128 256 512; do
+        sips -z "${size}" "${size}" "${ASSETS_DIR}/AppIcon.png" --out "${ICONSET}/icon_${size}x${size}.png" >/dev/null
+        pixels=$((size * 2))
+        sips -z "${pixels}" "${pixels}" "${ASSETS_DIR}/AppIcon.png" --out "${ICONSET}/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil -c icns "${ICONSET}" -o "${RESOURCES_DIR}/AppIcon.icns"
+    plutil -insert CFBundleIconFile -string AppIcon "${CONTENTS_DIR}/Info.plist"
+fi
+
 RESOLVED_IDENTITY=""
 if [[ -n "${SIGN_IDENTITY:-}" ]]; then
     RESOLVED_IDENTITY="${SIGN_IDENTITY}"
