@@ -3,12 +3,13 @@ import argparse
 from bisect import bisect_right
 import json
 from pathlib import Path
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageDraw
 from pillow_heif import open_heif
-from replay import font, pointer
+from replay import font, frame_writer, pointer
 
 ROOT = Path(__file__).resolve().parents[2]
 SCALE, FPS, SIDE = 2, 60, 128
@@ -100,11 +101,11 @@ def export(destination):
     chapters = [';FFMETADATA1']
     offset = 0
     with TemporaryDirectory() as scratch:
-        movie = Path(scratch) / 'video.mp4'
+        movie = Path(scratch) / 'video.mp4' if shutil.which('ffmpeg') else destination
         args = ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-r', str(FPS),
                 '-s', f'{base.width}x{base.height}', '-i', '-', '-an', '-c:v', 'libx264', '-preset', 'fast',
                 '-crf', '15', '-pix_fmt', 'yuv420p', str(movie)]
-        with subprocess.Popen(args, stdin=subprocess.PIPE) as encoder:
+        with frame_writer(args, base.size) as write:
             for name, label, trigger, cutoff in SHOTS:
                 seq, start, stop = make_shot(states, name, cutoff)
                 ends = []
@@ -136,10 +137,9 @@ def export(destination):
                     elif t >= stop:
                         status = '光标已移到卫衣' if name == 'petted' else '回到待机'
                     draw.text((WIDTH*SCALE/2, 179*SCALE), status, font=caption, fill='#d3d4cf', anchor='mt')
-                    encoder.stdin.write(canvas.tobytes())
-            encoder.stdin.close()
-            if encoder.wait():
-                raise RuntimeError('FFmpeg could not encode the preview.')
+                    write(canvas)
+        if movie == destination:
+            return
         meta = Path(scratch) / 'chapters.txt'
         meta.write_text('\n'.join(chapters) + '\n')
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(movie), '-i', str(meta), '-map', '0:v',

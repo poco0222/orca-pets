@@ -176,8 +176,8 @@ struct M9ManifestTests {
         let m = try AnimationManifest.load(from: repoManifest)
         #expect(m.declaredSupportedStates == PetStateName.allCases && m.states.count == 31)
         let probes: [(PetStateName, [(Int, Int)])] = [
-            (.idle, [(178,144),(118,71),(223,54)]), (.notice, [(170,149),(114,74),(226,71)]),
-            (.workIntense, [(165,185),(86,134),(217,104)]), (.drowsySit, [(179,186),(123,109),(246,101)]),
+            (.idle, [(184,143),(126,59),(227,56)]), (.notice, [(178,143),(119,61),(214,56)]),
+            (.workIntense, [(170,171),(116,89),(217,80)]), (.drowsySit, [(179,186),(123,109),(246,101)]),
             (.pouting, [(189,131),(146,61),(242,61)]), (.landing, [(178,150),(114,83),(230,66)])]
         for (state, points) in probes {
             let region = try #require(m.state(for: state)?.headHitRegion)
