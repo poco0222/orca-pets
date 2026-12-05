@@ -6,6 +6,7 @@ const project = JSON.parse(readFileSync(projectFile, 'utf8'));
 const {states} = JSON.parse(readFileSync(manifestFile, 'utf8'));
 const animations = new Map(project.animations.map(clip => [clip.id, clip]));
 const mainClip = name => ({running: 'work', jumping: 'jump'}[name] ?? name);
+const layeredHead = ['earL', 'earR'].every(id => project.skeleton.slots.some(slot => slot.id === id));
 
 function segments(name, state) {
   const {frames, rows, columns, frameDurationsMs: durations} = state;
@@ -45,6 +46,13 @@ function segments(name, state) {
 }
 
 function headPoints(item) {
+  if (layeredHead) {
+    const points = [];
+    for (let i = 0; i < item.vertices.length; i += 2) {
+      points.push([project.originX + item.vertices[i], project.originY - item.vertices[i + 1]]);
+    }
+    return {[item.slot.data.id]: points};
+  }
   const groups = {head: [], earL: [], earR: []};
   for (const [i, influences] of (item.attachment.weights ?? []).entries()) {
     const weights = Object.fromEntries(influences.map(w => [w.bone, w.weight]));
@@ -63,7 +71,8 @@ function drawPose(skeleton) {
     xy: Array.from(item.vertices),
     uv: Array.from(item.uvs),
     triangles: Array.from(item.indices),
-    ...(item.slot.data.id === 'head' ? {headPoints: headPoints(item)} : {}),
+    ...(item.slot.data.id === 'head' || (layeredHead && ['earL', 'earR'].includes(item.slot.data.id))
+      ? {headPoints: headPoints(item)} : {}),
   }));
 }
 

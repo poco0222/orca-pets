@@ -4,6 +4,14 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 
 ## 已完成里程碑
 
+### 动画资产重塑 · 全 31 态（932 帧）`master-v3-3q` 统一收官（Batch 1–4）
+
+- **美术与视线表演契约、离线 Visual QA 与审片 Skill**（`docs/miko-art-direction.md`、`docs/miko-openbone-rigging.md`、`.agents/skills/miko-animation-review/SKILL.md`、`Art/Export/{qa_review.py,poses.mjs,export.py,replay.py,replay_standing.py,replay_rest.py}`）：
+  - 确立「原画先行」微左 3/4 斜向分层契约、全 31 态视线交流规则（看我态采用头部向镜头自然微转 + 柔和偏头 + 耳尾联动的整头件，工作态保持朝向笔记本的温和自然俯角 `-3.6° / -5.5°`）、全库 27 处等姿零像素接缝校验、五组起拎逐源实测与 300% 双底验收门槛；落地零新依赖的 `qa_review.py`，并升级 `poses.mjs` / `export.py` 兼容分层头耳与既有单槽旧工程。
+- **全 5 套 OpenBone 工程 31 态（932 帧）正式重导与清零验收**（`Art/Sources/master-v3-3q/`、`Art/Miko-{Idle-Work,Jump,Standing,Walk-Carry,Rest}.obone`、`Assets/states/*.heic`、`Assets/miko-fox-animated.png`、`Assets/miko-animations.json`）：
+  - 基于批准版微左 3/4 站/坐双母稿、多视角连续转体原画与 **228 件**带遮挡延展透明拆件，以纯三次贝塞尔曲线完成全部 5 套骨骼工程（合计 `22.92 MiB`、`283` 张嵌入贴图，**`0` 线性键、`0` 物理约束**，`22` 组跨工程共享母件哈希 `0` 差异，其中 `Miko-Rest.obone` 由 `20.14 MiB / 183 贴图` 瘦身至 `4.81 MiB / 58 贴图`）共 **31 态（932 帧）** 统一迁至 `master-v3-3q`；
+  - 全量 31 态自动审片 **PASS（阻断 `0`、观察 `0`）**：全库 **27 / 27 处等姿接缝**（含站姿、着陆、步态转身、入睡哈欠与惊醒回待机）全部 **`0` 差异像素（MAD `0.00000`）**；`MikoMotion` C 步态防脚滑支撑脚最大漂移 `≤ 0.0000133 px`，五组起拎逐源实测与各态头耳命中区全通过，199 项 Swift 严格零警告测试与 Release 严格验签全绿。详录见 [docs/changes/animation-overhaul-foundation.md](docs/changes/animation-overhaul-foundation.md)。
+
 ### 原生 macOS 侧栏设置窗口与精简菜单
 
 - **原生侧栏设置窗口**（`Sources/MikoPet/SettingsWindowController.swift`、`Sources/MikoPet/SettingsView.swift`、`Sources/MikoPetCore/SettingsPresentation.swift`、`Sources/MikoPetCore/Localization.swift`）：

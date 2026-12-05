@@ -21,6 +21,8 @@ SCALE = 3
 CELL = 384
 HEAD_STATES = M9_HEAD_STATES | {"rain-shelter", "cheer-jump", "tail-grooming", "sneak-snack",
                                 "edge-peek-left", "edge-peek-right", "tiptoe-left", "tiptoe-right"}
+HEAD_INK = dict.fromkeys(("head", "expr", "eyes", "mouth"), (255, 0, 0))
+HEAD_INK.update(earL=(0, 255, 0), earR=(0, 0, 255))
 
 
 def save_legacy_colors(sheet, path, state, idle_entry=None):
@@ -86,6 +88,32 @@ def draw_mesh(canvas, item, texture, origin):
     return layer, tuple(low)
 
 
+def fit_layered_ears(samples, ear_ink, sheet, state):
+    # A high ribbon can cut off the lower, far ear when both ears share one hit rectangle.
+    # Keep the widest clear span that still contains a common 5 × 5 patch on each ear.
+    kernel = np.ones((5, 5), np.uint8)
+    cores = [cv2.erode(ink.astype(np.uint8), kernel) for ink in ear_ink.values()]
+    if not all(core.any() for core in cores):
+        return  # The regular material and probe checks report an unmeasurable pose.
+    depth = max(np.nonzero(core)[0].min() for core in cores) + 3
+    blocked = np.zeros(CELL, dtype=bool)
+    for index, (_, mask) in samples.items():
+        x, y = index % state["columns"] * CELL, index // state["columns"] * CELL
+        alpha = np.asarray(sheet.crop((x, y, x + CELL, y + depth)).getchannel("A"))
+        blocked |= ((alpha >= 128) & (mask[:depth] < 128)).any(axis=0)
+    spans = np.flatnonzero(np.diff(np.r_[False, ~blocked, False])).reshape(-1, 2)
+    valid = [(a, b) for a, b in spans if b - a >= 5 and
+             all(core[:depth-2, a+2:b-2].any() for core in cores)]
+    if not valid:
+        return
+    left, right = max(valid, key=lambda span: span[1] - span[0])
+    for points, _ in samples.values():
+        for group in ear_ink:
+            surface = cv2.fillConvexPoly(np.zeros((CELL, CELL), np.uint8), points[group], 1)
+            surface[:, :left] = surface[:, right:] = 0
+            points[group] = cv2.convexHull(cv2.findNonZero(surface)).reshape(-1, 2)
+
+
 def bake(project_path, manifest_path, destination, states):
     project = json.loads(project_path.read_text())
     manifest = json.loads(manifest_path.read_text())
@@ -108,6 +136,7 @@ def bake(project_path, manifest_path, destination, states):
         data = base64.b64decode(image["src"].split(",", 1)[1])
         textures[image["id"]] = np.array(Image.open(io.BytesIO(data)).convert("RGBa"))
     origin = [project["originX"], project["originY"]]
+    layered_head = {"earL", "earR"} <= {slot["id"] for slot in project["skeleton"]["slots"]}
     if update_grip:
         setup = sheets.pop("setupPose")
         drag = manifest["states"]["dragged"]
@@ -126,19 +155,33 @@ def bake(project_path, manifest_path, destination, states):
         state = manifest["states"][name]
         if len(frames) != state["frames"] or not 1 <= len(frames) <= state["columns"] * state["rows"]:
             raise ValueError(f"Invalid number of cells for {name}.")
-        measure = "headHitRegion" in state or (manifest["version"] >= 4 and name in HEAD_STATES)
+        measure = "headHitRegion" in state or (manifest["version"] >= 4 and (layered_head or name in HEAD_STATES))
         inspect = stable_frames(state, name) if measure else ()
+        if measure and layered_head and name == "running":
+            inspect = range(state["workEntryStartFrame"])
+        if measure and layered_head and name == "jumping":
+            inspect = range(state["landingHoldFrameIndex"], state["frames"])
+        if measure and layered_head and name == "startled":
+            inspect = range(1)
         samples = {}
+        ear_ink = {}
         sheet = Image.new("RGBA", (CELL * state["columns"], CELL * state["rows"]))
         for index, parts in enumerate(frames):
             canvas = Image.new("RGBA", (CELL * SCALE, CELL * SCALE))
             head_mask = None
+            points = {}
             for part in parts:
                 rendered = draw_mesh(canvas, part, textures[part["image"]], origin)
                 if index not in inspect or rendered is None:
                     continue
                 layer, xy = rendered
-                if part["slot"] == "head":
+                if layered_head and part["slot"] in HEAD_INK:
+                    points.update(part.get("headPoints", {}))
+                    if head_mask is None:
+                        head_mask = Image.new("RGB", canvas.size)
+                    head_mask.paste(HEAD_INK[part["slot"]], (*xy, xy[0] + layer.width, xy[1] + layer.height),
+                                    layer.getchannel("A"))
+                elif part["slot"] == "head":
                     points = part["headPoints"]
                     head_mask = Image.new("L", canvas.size)
                     head_mask.paste(layer.getchannel("A"), xy)
@@ -147,7 +190,22 @@ def bake(project_path, manifest_path, destination, states):
             if index in inspect:
                 if head_mask is None:
                     raise ValueError(f"Missing head slot in {name}[{index}]")
-                samples[index] = points, np.array(head_mask.resize((CELL, CELL), Image.Resampling.LANCZOS))
+                mask = np.array(head_mask.resize((CELL, CELL), Image.Resampling.LANCZOS))
+                if layered_head:
+                    # An ear's rectangular attachment extends behind the bangs. Use only visible ink
+                    # within its deformed geometry when measuring the two independent ear targets.
+                    for channel, group in enumerate(("head", "earL", "earR")):
+                        hull = cv2.convexHull(np.rint(points[group]).astype(np.int32))
+                        surface = cv2.fillConvexPoly(np.zeros((CELL, CELL), np.uint8), hull, 1)
+                        visible = cv2.findNonZero(surface & (mask[:, :, channel] >= 128))
+                        if visible is None:
+                            raise ValueError(f"No visible {group} in {name}[{index}]")
+                        points[group] = cv2.convexHull(visible).reshape(-1, 2)
+                        if group != "head":
+                            ink = (surface != 0) & (mask[:, :, channel] >= 128)
+                            ear_ink[group] = ear_ink.get(group, True) & ink
+                    mask = mask.sum(axis=2).clip(0, 255).astype(np.uint8)
+                samples[index] = points, mask
             cell = canvas.resize((CELL, CELL), Image.Resampling.LANCZOS)
             sheet.paste(cell, (index % state["columns"] * CELL, index // state["columns"] * CELL))
         relative = state["sheet"]
@@ -157,7 +215,7 @@ def bake(project_path, manifest_path, destination, states):
         path = destination / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         yawn = (state.get("slices") or {}).get("yawn")
-        if name == "rain-shelter" or (name == "sleeping" and yawn):
+        if name == "rain-shelter" or (name == "sleeping" and yawn and not layered_head):
             save_legacy_colors(sheet, path, state, yawn["startFrame"] if yawn else None)
         else:
             from_pillow(sheet).save(path, quality=-1, chroma=444, enc_params={"preset": "medium"},
@@ -171,7 +229,14 @@ def bake(project_path, manifest_path, destination, states):
             raise ValueError(f"Alpha changed after encoding {name}.")
         print(f"{name}: {len(frames)} cells, {decoded.width} x {decoded.height}, 4:4:4, 0 alpha differences", flush=True)
         if samples:
+            if ear_ink:
+                fit_layered_ears(samples, ear_ink, decoded, state)
             state["headHitRegion"], report = measure_head(samples, decoded, state, CELL, name)
+            if layered_head:
+                # The fitted ellipse uses integer sample indices. AppKit probes pixel centers.
+                region = state["headHitRegion"]
+                for axis in ("centerX", "centerY"):
+                    region[axis] = round((round(region[axis] * CELL) + 0.5) / CELL, 6)
             print(json.dumps(dict(state=name, headHitRegion=state["headHitRegion"], **report)), flush=True)
         if name == "idle":
             animation = APNG()

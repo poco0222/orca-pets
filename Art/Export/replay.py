@@ -2,9 +2,11 @@
 import argparse
 import base64
 import ctypes as ct
+from contextlib import contextmanager
 import json
 import math
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,7 +56,33 @@ def font(size, mono=False):
     choices = (['/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf', '/System/Library/Fonts/Menlo.ttc']
                if mono else ['/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
                              '/System/Library/Fonts/PingFang.ttc'])
-    return ImageFont.truetype(next(path for path in choices if Path(path).is_file()), size * SCALE)
+    for path in [*choices, '/System/Library/Fonts/STHeiti Light.ttc']:
+        try:
+            return ImageFont.truetype(path, size * SCALE)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+@contextmanager
+def frame_writer(command, size):
+    if shutil.which('ffmpeg'):
+        with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
+            try:
+                yield lambda frame: encoder.stdin.write(frame.tobytes())
+            finally:
+                encoder.stdin.close()
+            if encoder.wait():
+                raise RuntimeError('FFmpeg could not encode the preview.')
+        return
+    import cv2
+    video = cv2.VideoWriter(command[-1], cv2.VideoWriter_fourcc(*'avc1'), FPS, size)
+    if not video.isOpened():
+        raise RuntimeError('H.264 encoding requires FFmpeg or an OpenCV video backend.')
+    try:
+        yield lambda frame: video.write(cv2.cvtColor(np.asarray(frame), cv2.COLOR_RGB2BGR))
+    finally:
+        video.release()
 
 
 def backplate(walk):
@@ -113,6 +141,14 @@ def grid_offset(raw, frac):
 
 
 def render(api, output, walking):
+    command = ['ffmpeg','-hide_banner','-loglevel','error','-y','-f','rawvideo','-pix_fmt','rgb24',
+               '-s',f'{WIDTH*SCALE}x{HEIGHT*SCALE}','-r',str(FPS),'-i','pipe:0','-an','-c:v',
+               'libx264','-preset','medium','-crf','15','-pix_fmt','yuv420p','-movflags','+faststart', str(output)]
+    with frame_writer(command, (WIDTH*SCALE, HEIGHT*SCALE)) as write:
+        return render_frames(api, walking, write)
+
+
+def render_frames(api, walking, write):
     states = json.loads((ROOT/'Assets/miko-animations.json').read_text())['states']
     sheet_names = ['running-right','running-left','idle'] if walking else ['dragged','idle']
     sprites = {}
@@ -125,10 +161,6 @@ def render(api, output, walking):
         sprites[name] = frames
     base = backplate(walking)
     text, numbers = font(13), font(9,True)
-    movie = subprocess.Popen(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','rawvideo','-pix_fmt','rgb24',
-                              '-s',f'{WIDTH*SCALE}x{HEIGHT*SCALE}','-r',str(FPS),'-i','pipe:0','-an','-c:v',
-                              'libx264','-preset','medium','-crf','15','-pix_fmt','yuv420p','-movflags','+faststart',
-                              str(output)],stdin=subprocess.PIPE)
     cycle = states['running-right']['strollTurnStartFrame']
     turn_s = states['running-right']['frameDurationsMs'][cycle]/1000
     right = SCREEN - 16 - SIDE
@@ -209,9 +241,7 @@ def render(api, output, walking):
         if not walking: pointer(d,*cursor,.3<=t<release)
         d.text((13*SCALE,9*SCALE),label,font=text,fill='#f3f4eb',anchor='lt')
         d.text(((WIDTH-12)*SCALE,13*SCALE),status+'    128 pt  /  1x',font=numbers,fill='#ccd8d6',anchor='rt')
-        movie.stdin.write(img.tobytes())
-    movie.stdin.close()
-    if movie.wait()!=0: raise RuntimeError("Preview encoding failed")
+        write(img)
     return trace
 
 
