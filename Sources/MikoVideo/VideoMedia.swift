@@ -4,7 +4,17 @@ import Foundation
 import MikoVideoCore
 import VideoToolbox
 
-struct DecodedFrame {
+private extension DispatchQueue {
+    func performMediaIO<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            async {
+                continuation.resume(with: autoreleasepool { Result(catching: operation) })
+            }
+        }
+    }
+}
+
+struct DecodedFrame: Sendable {
     let pixels: ChromaFrame
     let time, duration: CMTime
 
@@ -21,8 +31,13 @@ final class VideoReader {
     let duration: CMTime
     let fps: Double
     let transform: CGAffineTransform
-    private let reader: AVAssetReader
-    private let output: AVAssetReaderTrackOutput
+    // Only readerQueue uses the decoder, and takes final ownership during teardown.
+    private struct Session: @unchecked Sendable {
+        let reader: AVAssetReader
+        let output: AVAssetReaderTrackOutput
+    }
+    private let readerQueue = DispatchQueue(label: "com.mikopet.video.reader", qos: .userInitiated)
+    private var session: Session?
 
     init(_ url: URL) async throws {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
@@ -31,67 +46,101 @@ final class VideoReader {
         duration = try await track.load(.timeRange).duration
         fps = Double(try await track.load(.nominalFrameRate))
         transform = try await track.load(.preferredTransform)
-        let reader = try AVAssetReader(asset: asset)
-        self.reader = reader
-        output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-        ])
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { throw VideoError("Unsupported video track") }
-        reader.add(output)
-        guard reader.startReading() else { throw reader.error ?? VideoError("Cannot start decoder") }
+        session = try await readerQueue.performMediaIO {
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else { throw VideoError("Unsupported video track") }
+            reader.add(output)
+            guard reader.startReading() else { throw reader.error ?? VideoError("Cannot start decoder") }
+            return Session(reader: reader, output: output)
+        }
     }
 
     func next() async throws -> DecodedFrame? {
-        if let sample = output.copyNextSampleBuffer() { return try DecodedFrame(sample) }
-        guard reader.status == .completed else { throw reader.error ?? VideoError("Incomplete video track") }
-        return nil
+        try Task.checkCancellation()
+        return try await readerQueue.performMediaIO { [session = session!] in
+            if let sample = session.output.copyNextSampleBuffer() { return try DecodedFrame(sample) }
+            guard session.reader.status == .completed else { throw session.reader.error ?? VideoError("Incomplete video track") }
+            return nil
+        }
+    }
+
+    deinit {
+        readerQueue.async { [session = session.take()] in
+            if let session, session.reader.status == .reading { session.reader.cancelReading() }
+        }
     }
 }
 
 final class MovieWriter {
-    private let writer: AVAssetWriter
-    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    // writerQueue owns synchronous encoder operations and takes final ownership during teardown.
+    private struct Session: @unchecked Sendable {
+        let writer: AVAssetWriter
+        let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    }
+    private let writerQueue = DispatchQueue(label: "com.mikopet.video.writer", qos: .userInitiated)
+    private var session: Session?
 
     init(url: URL, width: Int, height: Int, fps: Double, codec: AVVideoCodecType = .hevcWithAlpha,
-         enableHardwareAcceleration: Bool = true) throws {
-        let writer = try AVAssetWriter(outputURL: url, fileType: url.pathExtension.lowercased() == "mp4" ? .mp4 : .mov)
-        self.writer = writer
-        var settings: [String: Any] = [AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height]
-        if codec == .hevcWithAlpha {
-            settings[AVVideoEncoderSpecificationKey] = [
-                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: enableHardwareAcceleration
-            ]
-            settings[AVVideoCompressionPropertiesKey] = [
-                kVTCompressionPropertyKey_TargetQualityForAlpha as String: 0.95,
-                AVVideoExpectedSourceFrameRateKey: fps, AVVideoQualityKey: 0.9
-            ]
+         enableHardwareAcceleration: Bool = true) async throws {
+        session = try await writerQueue.performMediaIO {
+            let writer = try AVAssetWriter(outputURL: url, fileType: url.pathExtension.lowercased() == "mp4" ? .mp4 : .mov)
+            var settings: [String: Any] = [AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height]
+            if codec == .hevcWithAlpha {
+                settings[AVVideoEncoderSpecificationKey] = [
+                    kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: enableHardwareAcceleration
+                ]
+                settings[AVVideoCompressionPropertiesKey] = [
+                    kVTCompressionPropertyKey_TargetQualityForAlpha as String: 0.95,
+                    AVVideoExpectedSourceFrameRateKey: fps, AVVideoQualityKey: 0.9
+                ]
+            }
+            guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw VideoError("Video encoder rejected settings") }
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+            guard writer.canAdd(input) else { throw VideoError("Cannot attach video encoder") }
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+            writer.add(input)
+            guard writer.startWriting() else { throw writer.error ?? VideoError("Cannot start encoder") }
+            writer.startSession(atSourceTime: .zero)
+            return Session(writer: writer, adaptor: adaptor)
         }
-        guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw VideoError("Video encoder rejected settings") }
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
-        guard writer.canAdd(input) else { throw VideoError("Cannot attach video encoder") }
-        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
-        writer.add(input)
-        guard writer.startWriting() else { throw writer.error ?? VideoError("Cannot start encoder") }
-        writer.startSession(atSourceTime: .zero)
     }
 
     func append(_ frame: ChromaFrame, at time: CMTime) async throws {
         while true {
             try Task.checkCancellation()
-            guard writer.status == .writing else { throw writer.error ?? VideoError("Encoder stopped") }
-            if adaptor.assetWriterInput.isReadyForMoreMediaData { break }
+            let appended = try await writerQueue.performMediaIO { [session = session!] in
+                let writer = session.writer, adaptor = session.adaptor
+                guard writer.status == .writing else { throw writer.error ?? VideoError("Encoder stopped") }
+                guard adaptor.assetWriterInput.isReadyForMoreMediaData else { return false }
+                guard try adaptor.append(frame.pixelBuffer(), withPresentationTime: time) else { throw writer.error ?? VideoError("Cannot append frame") }
+                return true
+            }
+            if appended { return }
             try await Task.sleep(for: .milliseconds(2))
         }
-        guard try adaptor.append(frame.pixelBuffer(), withPresentationTime: time) else { throw writer.error ?? VideoError("Cannot append frame") }
     }
 
     func finish(at end: CMTime) async throws {
-        guard writer.status == .writing else { throw writer.error ?? VideoError("Encoder stopped") }
-        writer.endSession(atSourceTime: end)
-        adaptor.assetWriterInput.markAsFinished()
-        await writer.finishWriting()
-        guard writer.status == .completed else { throw writer.error ?? VideoError("Incomplete movie") }
+        let session = session!
+        try await writerQueue.performMediaIO {
+            guard session.writer.status == .writing else { throw session.writer.error ?? VideoError("Encoder stopped") }
+            session.writer.endSession(atSourceTime: end)
+            session.adaptor.assetWriterInput.markAsFinished()
+        }
+        await session.writer.finishWriting()
+        try await writerQueue.performMediaIO {
+            guard session.writer.status == .completed else { throw session.writer.error ?? VideoError("Incomplete movie") }
+        }
+    }
+
+    deinit {
+        writerQueue.async { [session = session.take()] in
+            if let session, session.writer.status == .writing { session.writer.cancelWriting() }
+        }
     }
 }
 

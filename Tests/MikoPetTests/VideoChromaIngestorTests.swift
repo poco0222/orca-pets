@@ -27,7 +27,7 @@ enum MikoVideoFixture {
     }
 
     static func write(_ url: URL, key: VideoKey, side: Int = 384, frames: Int = 7) async throws {
-        let writer = try MovieWriter(url: url, width: side, height: side, fps: 12, codec: key == .alpha ? .hevcWithAlpha : .h264)
+        let writer = try await MovieWriter(url: url, width: side, height: side, fps: 12, codec: key == .alpha ? .hevcWithAlpha : .h264)
         for index in 0..<frames {
             let frame = try source(key, index: index, count: frames, side: side)
             try await writer.append(frame, at: CMTime(value: Int64(index), timescale: 12))
@@ -147,7 +147,7 @@ extension VideoChromaIngestorTests {
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: dir) }
         let source = dir.appendingPathComponent("transparent.mov")
-        let writer = try MovieWriter(url: source, width: 192, height: 192, fps: 12, codec: .proRes4444)
+        let writer = try await MovieWriter(url: source, width: 192, height: 192, fps: 12, codec: .proRes4444)
         for i in 0..<4 {
             try await writer.append(MikoVideoFixture.source(.alpha, index: i, count: 4, side: 192), at: CMTime(value: Int64(i), timescale: 12))
         }

@@ -7,6 +7,30 @@ import MikoPetCore
 import MikoVideoCore
 import Testing
 
+@Test func concurrentReadsExceedingCoreCountDoNotStarveCooperativePool() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try await MikoVideoFixture.write(url, key: .alpha, side: 128, frames: 3)
+
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for _ in 0..<(ProcessInfo.processInfo.activeProcessorCount + 4) {
+            group.addTask {
+                let reader = try await VideoReader(url)
+                var count = 0
+                while let sample = try await reader.next() {
+                    let frame = sample.pixels
+                    try #require(frame.width == 128 && frame.height == 128)
+                    #expect(frame.bytes[3] == 0)
+                    #expect(frame.bytes[(64 * frame.width + 64) * 4 + 3] == 255)
+                    count += 1
+                }
+                #expect(count == 3)
+            }
+        }
+        try await group.waitForAll()
+    }
+}
+
 @MainActor
 @Suite(.serialized)
 struct VideoRevisionTests {
@@ -175,7 +199,7 @@ struct VideoRevisionTests {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("software.mov")
-        let writer = try MovieWriter(url: url, width: 128, height: 128, fps: 12, enableHardwareAcceleration: false)
+        let writer = try await MovieWriter(url: url, width: 128, height: 128, fps: 12, enableHardwareAcceleration: false)
         var frame = ChromaFrame(width: 128, height: 128)
         try frame.draw {
             $0.setFillColor(gray: 1, alpha: 1)
@@ -196,7 +220,7 @@ struct VideoRevisionTests {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appendingPathComponent("moving.mov")
-        let writer = try MovieWriter(url: source, width: 256, height: 128, fps: 12, codec: .proRes4444)
+        let writer = try await MovieWriter(url: source, width: 256, height: 128, fps: 12, codec: .proRes4444)
         let positions: [Int?] = [20, 196, nil, 196, 20]
         for (i, x) in positions.enumerated() {
             var frame = ChromaFrame(width: 256, height: 128)
@@ -251,7 +275,7 @@ extension VideoRevisionTests {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let rawURL = root.appendingPathComponent("raw.mov"), rotatedURL = root.appendingPathComponent("rotated.mov")
-        let writer = try MovieWriter(url: rawURL, width: 128, height: 96, fps: 12)
+        let writer = try await MovieWriter(url: rawURL, width: 128, height: 96, fps: 12)
         var frame = ChromaFrame(width: 128, height: 96)
         try frame.draw {
             $0.setFillColor(red: 1, green: 0.7, blue: 0.2, alpha: 1)

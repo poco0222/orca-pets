@@ -52,7 +52,7 @@ public enum VideoChromaIngestor {
         guard interval.isNumeric, interval > .zero, reader.duration.isNumeric, reader.duration > .zero else {
             throw VideoError("Invalid video duration or frame interval")
         }
-        let writer = try MovieWriter(url: temp, width: options.width, height: options.height, fps: fps)
+        let writer = try await MovieWriter(url: temp, width: options.width, height: options.height, fps: fps)
         var key = options.key, anchor: ChromaFrame.Anchor?
         var first: ChromaFrame?, last: (frame: ChromaFrame, clipped: Bool)?, encodedLast: ChromaFrame?
         var sourceHasTransparency = false
