@@ -2,6 +2,8 @@ import AppKit
 import CoreGraphics
 import Foundation
 import MikoPetCore
+import MikoVideo
+import MikoVideoCore
 
 @MainActor
 class PetPanel: NSPanel {
@@ -31,6 +33,39 @@ class PetPanel: NSPanel {
 
 @MainActor
 final class PetContentView: NSView {
+    private(set) var video: VideoPetView?
+    var onVideoClick: ((VideoTouchZone) -> Void)?
+    var onDrop: ((URL) -> Void)?
+    private var pressedZone = VideoTouchZone.transparent
+
+    func installVideo(_ next: VideoPetView?) {
+        video?.unload()
+        video?.removeFromSuperview()
+        video = next
+        spriteLayer.isHidden = next != nil
+        badgeLayer.isHidden = next != nil || currentBadge == nil
+        if let next {
+            next.frame = bounds
+            next.autoresizingMask = [.width, .height]
+            addSubview(next)
+        }
+    }
+
+    private func droppedFile(_ sender: NSDraggingInfo) -> URL? {
+        guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+              options: [.urlReadingFileURLsOnly: true]) as? [URL], urls.count == 1, let url = urls.first else { return nil }
+        if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            return URL(fileURLWithPath: url.path, isDirectory: true)
+        }
+        return ["mov", "mp4"].contains(url.pathExtension.lowercased()) ? url : nil
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { droppedFile(sender) == nil ? [] : .copy }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let file = droppedFile(sender), let onDrop else { return false }
+        onDrop(file)
+        return true
+    }
+
     var onSingleClick: (() -> Void)?
     var onDoubleClick: (() -> Void)?
     var onPanelPointerEntered: (() -> Void)?
@@ -66,6 +101,7 @@ final class PetContentView: NSView {
         rootLayer.backgroundColor = NSColor.clear.cgColor
         self.layer = rootLayer
         self.wantsLayer = true
+        registerForDraggedTypes([.fileURL])
 
         let noImplicitAnimations: [String: CAAction] = [
             "contents": NSNull(),
@@ -203,6 +239,7 @@ final class PetContentView: NSView {
     }
 
     private func isPointInHead(at point: CGPoint) -> Bool {
+        if let video { return video.zone(at: point) == .head }
         let frame = spriteLayer.frame
         guard frame.contains(point), let image = hoverImage else { return false }
         let x = (point.x - frame.minX) / frame.width
@@ -234,10 +271,14 @@ final class PetContentView: NSView {
             return
         }
         guard let window else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        if let video {
+            pressedZone = video.zone(at: local)
+            guard pressedZone != .transparent else { return }
+        }
         isTrackingLeftMouse = true
         didStartDragging = false
         dragStartScreenPoint = screenMouseLocation()
-        let local = convert(event.locationInWindow, from: nil)
         trackHead(at: local)
         gripFraction = CGPoint(x: local.x / bounds.width, y: 1 - local.y / bounds.height)
         dragStartWindowOrigin = window.frame.origin
@@ -289,6 +330,8 @@ final class PetContentView: NSView {
 
         if event.clickCount >= 2 {
             onDoubleClick?()
+        } else if video != nil {
+            onVideoClick?(pressedZone)
         } else {
             onSingleClick?()
         }

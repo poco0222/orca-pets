@@ -39,18 +39,20 @@ let package = Package(
     ],
     targets: [
         .target(name: "MikoMotion"),
+        .target(name: "MikoVideoCore"),
+        .target(name: "MikoVideo", dependencies: ["MikoVideoCore", "MikoMotion"]),
         .target(
             name: "MikoPetCore",
             path: "Sources/MikoPetCore"
         ),
         .executableTarget(
             name: "MikoPet",
-            dependencies: ["MikoPetCore", "MikoMotion"],
+            dependencies: ["MikoPetCore", "MikoMotion", "MikoVideo", "MikoVideoCore"],
             path: "Sources/MikoPet"
         ),
         .testTarget(
             name: "MikoPetTests",
-            dependencies: ["MikoPet", "MikoPetCore", "MikoMotion"],
+            dependencies: ["MikoPet", "MikoPetCore", "MikoMotion", "MikoVideo", "MikoVideoCore"],
             path: "Tests/MikoPetTests",
             swiftSettings: testSwiftSettings
         ),

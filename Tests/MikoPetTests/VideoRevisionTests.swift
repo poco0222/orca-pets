@@ -1,0 +1,316 @@
+import AppKit
+@preconcurrency import AVFoundation
+import ImageIO
+@testable import MikoPet
+import MikoPetCore
+@testable import MikoVideo
+import MikoVideoCore
+import Testing
+
+@MainActor
+@Suite(.serialized)
+struct VideoRevisionTests {
+    private func temporaryDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        return dir
+    }
+
+    private func pack(in root: URL) async throws -> VideoPackManifest {
+        let first = root.appendingPathComponent("idle-a.mov")
+        try await MikoVideoFixture.write(first, key: .alpha, side: 128, frames: 12)
+        var manifest = VideoPackManifest(name: "Playback")
+        manifest.canvasWidth = 128
+        manifest.canvasHeight = 128
+        manifest.slots.loops["idle"] = ["idle-a.mov", "idle-b.mov"]
+        manifest.slots.oneShots["clickWave"] = ["wave.mov"]
+        manifest.slots.loops["dragged"] = ["drag.mov"]
+        manifest.slots.relays["working"] = [.init(loop: "work.mov")]
+        for path in manifest.paths where path != first.lastPathComponent {
+            try FileManager.default.linkItem(at: first, to: root.appendingPathComponent(path))
+        }
+        try VideoChromaIngestor.json(manifest).write(to: root.appendingPathComponent("manifest.json"))
+        return manifest
+    }
+
+    private func layers(_ view: VideoPetView) -> [AVPlayerLayer] {
+        view.layer?.sublayers?.first?.sublayers?.compactMap { $0 as? AVPlayerLayer } ?? []
+    }
+
+    private func clip(_ layer: AVPlayerLayer) -> URL? {
+        (layer.player?.currentItem?.asset as? AVURLAsset)?.url
+    }
+
+    private func eventually(_ message: String, _ condition: () -> Bool) async throws {
+        let until = CACurrentMediaTime() + 6
+        repeat {
+            CATransaction.flush()
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(4))
+        } while CACurrentMediaTime() < until
+        try #require(condition(), Comment(rawValue: message))
+    }
+
+    @Test func oldLayerSurvivesCrossfadeMidpoint() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manifest = try await pack(in: root)
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        scene.app.installVideo(root, manifest: manifest, persist: false)
+        let view = try #require(scene.view.video)
+        try await eventually("Idle playing") { view.isPlaybackActive }
+        let old = try #require(layers(view).first)
+        scene.view.onVideoClick?(.head)
+        try await eventually("Wave opacity reaches midpoint") {
+            guard view.activeCommand?.reason == .clickWave,
+                  let alpha = self.layers(view).last?.presentation()?.opacity else { return false }
+            return (0.30...0.70).contains(alpha)
+        }
+        let incoming = try #require(layers(view).last)
+        let oldAlpha = old.presentation()?.opacity ?? 0
+        let newAlpha = incoming.presentation()?.opacity ?? 0
+        print("Fade midpoint: outgoing=\(oldAlpha), incoming=\(newAlpha), attached layers=\(layers(view).count)")
+        #expect(old.superlayer === incoming.superlayer && old.superlayer != nil && oldAlpha > 0)
+        try await eventually("Outgoing layer removed after fade") { old.superlayer == nil }
+        #expect((incoming.presentation()?.opacity ?? 0) >= 0.95)
+    }
+
+    @Test(arguments: [VideoSlot.idle, .working])
+    func oneShotPreloadsAndCommitsOnlyArbitratedReturn(_ base: VideoSlot) async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manifest = try await pack(in: root)
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        scene.app.installVideo(root, manifest: manifest, persist: false)
+        let view = try #require(scene.view.video)
+        try await eventually("Idle playing") { view.activeCommand?.reason == .idle }
+        let initial = try #require(view.activeCommand?.clipPath)
+        if base == .working {
+            for rows in [[], [["worktreeId": "fixture", "sidebarStatus": "working"]]] as [[[String:String]]] {
+                let data = try JSONSerialization.data(withJSONObject: ["ok": true, "result": ["truncated": false, "worktrees": rows]])
+                scene.app.handlePollEvent(.snapshot(try OrcaWorktreePSParser.decode(data)))
+            }
+        }
+        try await eventually("Base settled") { view.activeCommand?.reason == base && view.slotCount == 1 }
+        let expected = base == .working ? "work.mov" : try #require(manifest.slots.loops["idle"]?.first { $0 != initial })
+        let outgoing = try #require(layers(view).first)
+        var finished: [VideoPlaybackCommand?] = []
+        let finish = view.onFinished
+        view.onFinished = {
+            finish?($0)
+            finished.append(view.activeCommand)
+        }
+        scene.view.onVideoClick?(.head)
+        try await eventually("Arbitrated return was preloaded") {
+            view.activeCommand?.reason == .clickWave && self.layers(view).contains {
+                $0 !== outgoing && self.clip($0)?.lastPathComponent == expected && $0.opacity == 0 && $0.isReadyForDisplay
+            }
+        }
+        let prepared = try #require(layers(view).first { $0 !== outgoing && clip($0)?.lastPathComponent == expected && $0.opacity == 0 })
+        try await eventually("One-shot finished") { finished.count == 1 }
+        #expect(finished[0]?.clipPath == expected && finished[0]?.reason == base)
+        try await eventually("Only prepared player remains") { view.slotCount == 1 }
+        #expect(layers(view).first === prepared && view.activeCommand == finished[0])
+        print("Return from clickWave, base=\(base.rawValue), preloaded=\(expected), committed=\(finished[0]?.clipPath ?? "nil"), completions=\(finished.count)")
+    }
+
+    @Test(arguments: [CGVector(dx: 24, dy: 0), CGVector(dx: 0, dy: 24)])
+    func heldDragStopsDecoderUntilMoveOrRelease(_ delta: CGVector) async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manifest = try await pack(in: root)
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        scene.app.installVideo(root, manifest: manifest, persist: false)
+        let view = try #require(scene.view.video)
+        try await eventually("Playing before pickup") { view.isPlaybackActive }
+        var origin = scene.panel.frame.origin
+        func move() {
+            origin.x += delta.dx
+            origin.y += delta.dy
+            scene.view.onDragMoved?(origin, delta.dx, origin.x + 30)
+        }
+        scene.view.onDragBegan?(delta.dx, .init(x: 0.5, y: 0.5), origin.x + 30)
+        move()
+        try await eventually("Held drag settled") { view.activeCommand?.reason == .dragged && !view.isSwayActive && view.slotCount == 1 }
+        let player = try #require(layers(view).first?.player)
+        let count = view.loopCount
+        #expect(player.rate == 0 && !view.isPlaybackActive && scene.app.frameTimer == nil)
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(view.loopCount == count && player.rate == 0)
+        print("Settled drag (\(delta.dx),\(delta.dy)): player rate=\(player.rate), additional loops=\(view.loopCount - count)")
+        move()
+        #expect(player.rate > 0 && view.isPlaybackActive && view.isSwayActive)
+        try await eventually("Held drag settled again") { !view.isSwayActive && player.rate == 0 }
+        scene.app.handleDragEnded(finalOrigin: origin, precomputedDockResolution: (.notRunning, scene.screens, .notRunning))
+        try await eventually("Release resumes animation") { view.activeCommand?.reason != .dragged && view.isPlaybackActive }
+    }
+
+    @Test(arguments: [true, false])
+    func classicVideoRoundTripKeepsSessionPack(_ hasStoredPack: Bool) async throws {
+        let b = try temporaryDirectory(), a = try temporaryDirectory()
+        defer { for root in [a,b] { try? FileManager.default.removeItem(at: root) } }
+        let manifest = try await pack(in: b)
+        if hasStoredPack { _ = try await pack(in: a) }
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        scene.prefs.videoPackPath = hasStoredPack ? a.path : nil
+        scene.app.launchVideoPack = b
+        scene.app.installVideo(b, manifest: manifest, persist: false)
+        func actual() -> URL? {
+            guard let view = scene.view.video, view.isPlaybackActive, let layer = layers(view).first else { return nil }
+            return clip(layer)?.deletingLastPathComponent().standardizedFileURL
+        }
+        try await eventually("Temporary launch pack loaded") { actual() == b.standardizedFileURL }
+        scene.app.useClassicRenderer()
+        #expect(scene.view.video == nil && scene.prefs.rendererBackend == .sprite2D)
+        _ = scene.app.perform(NSSelectorFromString("useVideoRenderer"))
+        try await eventually("Menu restores launch pack") { actual() == b.standardizedFileURL }
+        #expect(scene.prefs.videoPackPath == (hasStoredPack ? a.path : nil) && scene.prefs.rendererBackend == .videoAlpha)
+    }
+
+    @Test func countsFullyOffCanvasFramesButSkipsEmptySourceFrames() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("moving.mov")
+        let writer = try MovieWriter(url: source, width: 256, height: 128, fps: 12, codec: .proRes4444)
+        let positions: [Int?] = [20, 196, nil, 196, 20]
+        for (i, x) in positions.enumerated() {
+            var frame = ChromaFrame(width: 256, height: 128)
+            if let x { try frame.draw { $0.setFillColor(gray: 1, alpha: 1); $0.fill(CGRect(x: x, y: 32, width: 24, height: 40)) } }
+            try await writer.append(frame, at: CMTime(value: Int64(i), timescale: 12))
+        }
+        try await writer.finish(at: CMTime(value: 5, timescale: 12))
+        let dst = root.appendingPathComponent("normalized.mov")
+        var options = VideoIngestOptions()
+        options.width = 128; options.height = 128
+        let report = try await VideoChromaIngestor.ingest(source, to: dst, options: options)
+        #expect(report.frames == 5 && report.clippedFrameCount == 2)
+        var visible = [Bool]()
+        let reader = try await VideoReader(dst)
+        while let sample = try await reader.next() {
+            let pixels = sample.pixels.bytes
+            visible.append(stride(from: 3, to: pixels.count, by: 4).contains { pixels[$0] >= 128 })
+        }
+        #expect(visible == [true, false, false, false, true])
+        print("Fully off-canvas=\(report.clippedFrameCount), empty source=1, visible output=\(visible)")
+    }
+
+    @Test func rejectsLinkedPreviousReportBeforeUpdatingPack() async throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let root = dir.appendingPathComponent("pack"), input = dir.appendingPathComponent("source")
+        let fm = FileManager.default
+        try fm.createDirectory(at: input, withIntermediateDirectories: false)
+        let idle = input.appendingPathComponent("idle.mov")
+        try await MikoVideoFixture.write(idle, key: .alpha, side: 128, frames: 3)
+        var options = VideoIngestOptions()
+        options.width = 128; options.height = 128
+        _ = try await VideoPackLibrary.batch(input, to: root, options: options)
+        let external = dir.appendingPathComponent("previous.json"), report = root.appendingPathComponent("ingest-report.json")
+        try fm.moveItem(at: report, to: external)
+        let original = try Data(contentsOf: external)
+        try fm.createSymbolicLink(at: report, withDestinationURL: external)
+        let manifest = root.appendingPathComponent("manifest.json")
+        let before = try Data(contentsOf: manifest)
+        let cheer = input.appendingPathComponent("cheer.mov")
+        try fm.linkItem(at: idle, to: cheer)
+        await #expect(throws: VideoError.self) { try await VideoPackLibrary.importClip(cheer, to: root) }
+        #expect(try Data(contentsOf: manifest) == before && Data(contentsOf: external) == original)
+        #expect(try fm.destinationOfSymbolicLink(atPath: report.path) == external.path)
+        #expect(!fm.fileExists(atPath: root.appendingPathComponent("clips/cheer.mov").path))
+    }
+}
+
+extension VideoRevisionTests {
+    @Test(arguments: [90, 180, 270])
+    func rotatedPackHitTestsAndPreviewMatchSystemDisplay(_ degrees: Int) async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rawURL = root.appendingPathComponent("raw.mov"), rotatedURL = root.appendingPathComponent("rotated.mov")
+        let writer = try MovieWriter(url: rawURL, width: 128, height: 96, fps: 12)
+        var frame = ChromaFrame(width: 128, height: 96)
+        try frame.draw {
+            $0.setFillColor(red: 1, green: 0.7, blue: 0.2, alpha: 1)
+            $0.fill(CGRect(x: 24, y: 49, width: 63, height: 27))
+        }
+        for i in 0..<12 { try await writer.append(frame, at: CMTime(value: Int64(i), timescale: 12)) }
+        try await writer.finish(at: CMTime(value: 12, timescale: 12))
+
+        let asset = AVURLAsset(url: rawURL)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let edit = AVMutableComposition()
+        let dst = try #require(edit.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid))
+        try dst.insertTimeRange(try await track.load(.timeRange), of: track, at: .zero)
+        switch degrees {
+        case 90: dst.preferredTransform = .init(a: 0, b: 1, c: -1, d: 0, tx: 96, ty: 0)
+        case 180: dst.preferredTransform = .init(a: -1, b: 0, c: 0, d: -1, tx: 128, ty: 96)
+        default: dst.preferredTransform = .init(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 128)
+        }
+        let export = try #require(AVAssetExportSession(asset: edit, presetName: AVAssetExportPresetPassthrough))
+        if #available(macOS 15, *) { try await export.export(to: rotatedURL, as: .mov) }
+        else {
+            export.outputFileType = .mov
+            export.outputURL = rotatedURL
+            await export.export()
+            guard export.status == .completed else { throw export.error ?? VideoError("Passthrough failed") }
+        }
+
+        let system = AVAssetImageGenerator(asset: AVURLAsset(url: rotatedURL))
+        system.appliesPreferredTrackTransform = true
+        let image = try await system.image(at: .zero).image
+        var manifest = VideoPackManifest(name: "Rotated")
+        manifest.canvasWidth = degrees == 180 ? 128 : 96
+        manifest.canvasHeight = degrees == 180 ? 96 : 128
+        manifest.slots.loops["idle"] = ["rotated.mov"]
+        try VideoChromaIngestor.json(manifest).write(to: root.appendingPathComponent("manifest.json"))
+        let inspected = try #require(try await VideoPackLibrary.verify(root)["rotated.mov"])
+        #expect(inspected.width == image.width && inspected.height == image.height)
+        let preview = root.appendingPathComponent("preview.png")
+        try await VideoPackLibrary.renderPreview(root, to: preview)
+        let src = try #require(CGImageSourceCreateWithURL(preview as CFURL, nil))
+        let png = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
+        let tile = try #require(png.cropping(to: CGRect(x: 0, y: 0, width: 128, height: 128)))
+        let bounds = CGRect(x: 0, y: 0, width: 128, height: 128)
+        let fit = AVMakeRect(aspectRatio: CGSize(width: image.width, height: image.height), insideRect: bounds)
+        var expected = ChromaFrame(width: 128, height: 128), actual = expected
+        try expected.draw {
+            $0.setFillColor(red: 38.0/255, green: 42.0/255, blue: 48.0/255, alpha: 1)
+            $0.fill(bounds)
+            $0.draw(image, in: fit)
+        }
+        try actual.draw { $0.draw(tile, in: bounds) }
+        let error = expected.mae(to: actual)
+        #expect(error < 2)
+
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        scene.app.installVideo(root, manifest: manifest, persist: false)
+        let view = try #require(scene.view.video)
+        let rect = AVMakeRect(aspectRatio: fit.size, insideRect: view.bounds)
+        var displayed = ChromaFrame(width: image.width, height: image.height)
+        try displayed.draw { $0.draw(image, in: .init(x: 0, y: 0, width: image.width, height: image.height)) }
+        var probes: [(CGPoint, VideoTouchZone)] = []
+        var opaque = 0, clear = 0
+        for row in 1..<24 {
+            for col in 1..<24 {
+                let x = Double(col) / 24, y = Double(row) / 24
+                func alpha(_ f: ChromaFrame) -> UInt8 { f.bytes[(Int(y * Double(f.height)) * f.width + Int(x * Double(f.width))) * 4 + 3] }
+                let target = manifest.hitZones.zone(x: x, y: y, alpha: alpha(displayed))
+                let unrotated = manifest.hitZones.zone(x: x, y: y, alpha: alpha(frame))
+                guard target != unrotated, alpha(displayed) <= 3 || alpha(displayed) >= 252 else { continue }
+                if target == .transparent { clear += 1 } else { opaque += 1 }
+                probes.append((CGPoint(x: rect.minX + x * rect.width, y: rect.maxY - y * rect.height), target))
+            }
+        }
+        #expect(opaque > 10 && clear > 10)
+        let solid = try #require(probes.first { $0.1 != .transparent })
+        try await eventually("Displaying rotated alpha") { view.zone(at: solid.0) == solid.1 }
+        let mismatches = probes.filter { view.zone(at: $0.0) != $0.1 }
+        print("Rotation \(degrees): visible=\(opaque), transparent=\(clear), wrong hits=\(mismatches.count), preview MAE vs system=\(error)")
+        #expect(mismatches.isEmpty)
+        #expect(view.zone(at: .init(x: 1, y: 1)) == .transparent)
+    }
+}
