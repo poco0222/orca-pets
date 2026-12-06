@@ -80,6 +80,16 @@ final class OrcaWindowTracker {
         isTracking = false
     }
 
+    func setScreenLocked(_ locked: Bool) {
+        isScreenLocked = locked
+        onChange?(.environmentChanged)
+    }
+
+    func setSystemAsleep(_ asleep: Bool) {
+        isSystemAsleep = asleep
+        onChange?(.environmentChanged)
+    }
+
     func startObserving() {
         guard !isTracking else { return }
         isTracking = true
@@ -112,8 +122,7 @@ final class OrcaWindowTracker {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.isSystemAsleep = true
-                self?.onChange?(.environmentChanged)
+                self?.setSystemAsleep(true)
             }
         }
         workspaceObservers.append(willSleepToken)
@@ -124,8 +133,7 @@ final class OrcaWindowTracker {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.isSystemAsleep = false
-                self?.onChange?(.environmentChanged)
+                self?.setSystemAsleep(false)
             }
         }
         workspaceObservers.append(didWakeToken)
@@ -148,8 +156,7 @@ final class OrcaWindowTracker {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.isScreenLocked = true
-                self?.onChange?(.environmentChanged)
+                self?.setScreenLocked(true)
             }
         }
         distributedObservers.append(lockToken)
@@ -160,8 +167,7 @@ final class OrcaWindowTracker {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.isScreenLocked = false
-                self?.onChange?(.environmentChanged)
+                self?.setScreenLocked(false)
             }
         }
         distributedObservers.append(unlockToken)

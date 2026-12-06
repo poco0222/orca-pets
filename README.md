@@ -1,8 +1,19 @@
 # MikoPet (orca-pets)
 
-MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）**、**M4（可选键盘节奏同步与辅助功能增强 L1 / L2）**、**M5（方案 C 高清角色重塑与 18 态桌宠升级）**、**M6（18 态全量 30 帧升级与分状态按需加载）**、**M7（OpenBone 全 18 态动作重制与物理/过渡联动）**、**M8a（有机闲置节律、非均匀眨眼与手绘共存角标）**、**M8b（跨态导演层、Orca 历史脉络叙事与中性降级设备共生信号）**、**M9（核心骨骼扩充、变长/子切片管线、Schema v4 与表现态落地）**、**M10（灵光剧场、边缘习性与匿名陪伴手账）** 及原生 macOS 侧栏设置窗口。
+MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）**、**M4（可选键盘节奏同步与辅助功能增强 L1 / L2）**、**M5（方案 C 高清角色重塑与 18 态桌宠升级）**、**M6（18 态全量 30 帧升级与分状态按需加载）**、**M7（OpenBone 全 18 态动作重制与物理/过渡联动）**、**M8a（有机闲置节律、非均匀眨眼与手绘共存角标）**、**M8b（跨态导演层、Orca 历史脉络叙事与中性降级设备共生信号）**、**M9（核心骨骼扩充、变长/子切片管线、Schema v4 与表现态落地）**、**M10（灵光剧场、边缘习性与匿名陪伴手账）**、原生 macOS 侧栏设置窗口，以及**原生 HEVC-with-Alpha 透明视频引擎与离线抠像入库管线**。
 
 ## 已完成里程碑
+
+### 原生透明视频引擎（HEVC-with-Alpha）与无 `ffmpeg` 抠像入库管线
+
+- **核心清单、三区命中与接力导演**（`Sources/MikoVideoCore/{VideoPackManifest,VideoTouchZone,VideoDirectorEngine}.swift`）：
+  - 全部采用纯值类型与可注入确定性随机种子，定义 `VideoPackManifest`（版本、画布尺寸、脚底基线、站高比例、头/身/尾三区椭圆与路径边界安全校验）、基于不透明像素采样（`alpha >= 128`）的 `VideoTouchZone` 三区交互判定，以及支持循环池防近期连播、`start → loop → end` 三段接力与单次动作完成回落仲裁的 `VideoDirectorEngine`。
+- **双槽透明视频播放器与原生抠像入库链**（`Sources/MikoVideo/{VideoPetView,ChromaFrame,VideoChromaIngestor,VideoPackLibrary,VideoMedia}.swift`、`Sources/MikoPet/VideoCommands.swift`）：
+  - `VideoPetView` 基于 macOS 原生 `AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerLayer` 实现双槽预载、120 ms 交叉淡化、旋转元数据（`preferredTransform`）显示方向适配、单指针 Alpha 像素命中、拖拽倾角阻尼弹簧与停稳停解码，以及隐藏/锁屏/休眠零活跃播放器和零帧计时器。
+  - 无外部 `ffmpeg` 依赖：基于 `AVFoundation` / `VideoToolbox` 原生实现 `--ingest-video`、`--ingest-batch`、`--verify-video-pack`、`--render-video-preview` 离线 CLI；支持洋红幕（`#FF00FF`，首选防薄荷绿卫衣与翡翠眼误抠）与绿幕（`#00FF00`）四边连通域洪泛保护与去溢色、512×512 脚底归一化、完全出画裁边统计、硬编 HEVC-with-Alpha `.mov`、严格包目录边界校验（防软链接越界）与 128 pt 深浅底审片导出。
+- **双渲染后端接入、拖拽加载与出片指南**（`Sources/MikoPet/{MikoPetApp,PetPanel,PetPreferences,OrcaWindowTracker}.swift`、`docs/miko-video-prompts.md`）：
+  - 默认保持经典 2D 透明 HEIC 图集启动（旧 v1–v4 资产包零回归）；支持通过 `--renderer video --video-pack <目录>` 临时启动（不覆盖持久化偏好且支持模式往返恢复）、状态栏菜单切换「经典图集 / 透明视频（番剧版）」、选包/导入单条视频/开关非敏感短气泡，以及直接拖放 `.mp4`/`.mov` 或视频包文件夹至宠物窗口加载。
+  - 全程严守 L0 零权限与隐私红线；实测完成 29 个套件 215 项严格零警告测试、两轮独立只读复核（7 项阻断全部闭合）与 16 条外部 AI 真片整包入库验证，详录见 [docs/changes/miko-video-engine.md](docs/changes/miko-video-engine.md) 与 [docs/miko-video-prompts.md](docs/miko-video-prompts.md)。
 
 ### 动画资产重塑 · 全 31 态（932 帧）`master-v3-3q` 统一收官（Batch 1–4）
 
@@ -178,6 +189,12 @@ bash Scripts/install_app.sh --dest ~/Applications --no-launch
 
 # 6. 仅直接运行仓库内的 dist 产物（零权限快速试跑）
 open dist/MikoPet.app
+
+# 7. 原生无 ffmpeg 抠像批量制作透明视频包、校验、导出审片并以视频模式启动（提示词与命名见 docs/miko-video-prompts.md）
+dist/MikoPet.app/Contents/MacOS/MikoPet --ingest-batch ~/Desktop/miko-raw ~/Desktop/miko-video-pack --key magenta
+dist/MikoPet.app/Contents/MacOS/MikoPet --verify-video-pack ~/Desktop/miko-video-pack
+dist/MikoPet.app/Contents/MacOS/MikoPet --render-video-preview ~/Desktop/miko-video-pack ~/Desktop/miko-preview.png
+open -n dist/MikoPet.app --args --renderer video --video-pack ~/Desktop/miko-video-pack
 ```
 
 ## 隐私红线

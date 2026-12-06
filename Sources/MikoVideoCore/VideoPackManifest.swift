@@ -1,0 +1,107 @@
+import Foundation
+
+public struct VideoError: LocalizedError, Sendable {
+    public let errorDescription: String?
+    public init(_ message: String) { errorDescription = message }
+}
+
+public enum VideoSlot: String, CaseIterable, Sendable {
+    case idle, clickWave, cheer, pokeBody, touchTail, idleVignette, dragged
+    case working, waiting, review, failed, petted, sleeping, pouting
+
+    public var isRelay: Bool { [.working, .waiting, .review, .failed, .petted, .sleeping, .pouting].contains(self) }
+    public var loops: Bool { self == .idle || self == .dragged }
+}
+
+public struct VideoRelay: Codable, Equatable, Sendable {
+    public var start: String?
+    public var loop: String
+    public var end: String?
+    public init(start: String? = nil, loop: String, end: String? = nil) {
+        self.start = start
+        self.loop = loop
+        self.end = end
+    }
+}
+
+public struct VideoSlots: Codable, Sendable {
+    public var loops: [String: [String]] = [:]
+    public var oneShots: [String: [String]] = [:]
+    public var relays: [String: [VideoRelay]] = [:]
+    public init() {}
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        loops = try c.decodeIfPresent([String: [String]].self, forKey: .loops) ?? [:]
+        oneShots = try c.decodeIfPresent([String: [String]].self, forKey: .oneShots) ?? [:]
+        relays = try c.decodeIfPresent([String: [VideoRelay]].self, forKey: .relays) ?? [:]
+    }
+}
+
+public struct VideoPackManifest: Codable, Sendable {
+    public var version = 1
+    public var name: String
+    public var canvasWidth = 512, canvasHeight = 512
+    public var footBaselineY = 0.90, standingHeightRatio = 0.74
+    public var hitZones = VideoHitZones()
+    public var slots = VideoSlots()
+    public init(name: String) { self.name = name }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(Int.self, forKey: .version)
+        name = try c.decode(String.self, forKey: .name)
+        canvasWidth = try c.decodeIfPresent(Int.self, forKey: .canvasWidth) ?? 512
+        canvasHeight = try c.decodeIfPresent(Int.self, forKey: .canvasHeight) ?? 512
+        footBaselineY = try c.decodeIfPresent(Double.self, forKey: .footBaselineY) ?? 0.9
+        standingHeightRatio = try c.decodeIfPresent(Double.self, forKey: .standingHeightRatio) ?? 0.74
+        hitZones = try c.decodeIfPresent(VideoHitZones.self, forKey: .hitZones) ?? .init()
+        slots = try c.decode(VideoSlots.self, forKey: .slots)
+    }
+
+    public var paths: [String] {
+        let singles = slots.oneShots.values.flatMap { $0 } + slots.loops.values.flatMap { $0 }
+        let relay = slots.relays.values.flatMap { $0 }.flatMap { [$0.start, $0.loop, $0.end].compactMap { $0 } }
+        return Set(singles + relay).sorted()
+    }
+
+    public func validate() throws {
+        guard version == 1, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              (1...4096).contains(canvasWidth), (1...4096).contains(canvasHeight),
+              footBaselineY > 0, footBaselineY <= 1, standingHeightRatio > 0, standingHeightRatio <= footBaselineY,
+              hitZones.head.valid, hitZones.body.valid, hitZones.tail.valid,
+              slots.loops["idle"]?.isEmpty == false else { throw VideoError("Invalid video pack dimensions, hit zones, or idle pool") }
+        for (key, paths) in slots.loops {
+            guard VideoSlot(rawValue: key)?.loops == true, !paths.isEmpty else { throw VideoError("Invalid loop pool: \(key)") }
+        }
+        for (key, paths) in slots.oneShots {
+            guard let slot = VideoSlot(rawValue: key), !slot.isRelay, !slot.loops, !paths.isEmpty else {
+                throw VideoError("Invalid one-shot pool: \(key)")
+            }
+        }
+        for (key, relays) in slots.relays {
+            guard VideoSlot(rawValue: key)?.isRelay == true, !relays.isEmpty else { throw VideoError("Invalid relay: \(key)") }
+        }
+        for path in paths {
+            let components = path.components(separatedBy: "/")
+            guard !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
+                  !path.contains("\\"), !path.contains(":"), !path.contains("\0"),
+                  path.lowercased().hasSuffix(".mov") else { throw VideoError("Unsafe clip path: \(path)") }
+        }
+    }
+
+    public static func load(in root: URL) throws -> Self {
+        let base = root.standardizedFileURL.resolvingSymlinksInPath()
+        let url = base.appendingPathComponent("manifest.json").resolvingSymlinksInPath()
+        guard url.path.hasPrefix(base.path + "/") else { throw VideoError("Manifest escapes video pack") }
+        let manifest = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        try manifest.validate()
+        for path in manifest.paths {
+            let file = base.appendingPathComponent(path).resolvingSymlinksInPath()
+            guard file.path.hasPrefix(base.path + "/"),
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                throw VideoError("Missing or unsafe clip: \(path)")
+            }
+        }
+        return manifest
+    }
+}

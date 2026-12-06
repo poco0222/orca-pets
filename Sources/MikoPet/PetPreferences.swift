@@ -2,7 +2,22 @@ import CoreGraphics
 import Foundation
 import MikoPetCore
 
+enum RendererBackend: String { case sprite2D, videoAlpha }
+
 final class PetPreferences {
+    var rendererBackend: RendererBackend {
+        get { defaults.string(forKey: "mikoPet.rendererBackend").flatMap(RendererBackend.init(rawValue:)) ?? .sprite2D }
+        set { defaults.set(newValue.rawValue, forKey: "mikoPet.rendererBackend") }
+    }
+    var videoPackPath: String? {
+        get { defaults.string(forKey: "mikoPet.videoPackPath") }
+        set { defaults.set(newValue, forKey: "mikoPet.videoPackPath") }
+    }
+    var showsSpeechBubble: Bool {
+        get { defaults.bool(forKey: "mikoPet.showsSpeechBubble") }
+        set { defaults.set(newValue, forKey: "mikoPet.showsSpeechBubble") }
+    }
+
     private enum Key {
         static let displayMode = "mikoPet.displayMode"
         static let sizePreset = "mikoPet.sizePreset"

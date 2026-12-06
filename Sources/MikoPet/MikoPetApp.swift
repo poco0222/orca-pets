@@ -3,12 +3,15 @@ import CoreGraphics
 import Foundation
 import MikoPetCore
 import MikoMotion
+import MikoVideoCore
+import MikoVideo
+import UniformTypeIdentifiers
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private let preferences: PetPreferences
-    private let orcaTracker = OrcaWindowTracker()
+    private let orcaTracker: OrcaWindowTracker
     private let orcaPoller = OrcaStatePoller()
     private lazy var keyboardController = KeyboardSyncController(
         driver: CGEventTapKeyboardDriver(),
@@ -49,6 +52,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastAppliedFailureAlertID: UInt64?
     private var assetErrorDescription: String?
 
+    var launchVideoPack: URL?
+    private var videoRoot: URL?
+    private var sessionVideoPackURL: URL?
+    private var finishingVideoOneShot = false
+    private var preparedReturn: (target: VideoSlot, engine: VideoDirectorEngine)?
+    private var videoDirector: VideoDirectorEngine?
+    private var videoClick = VideoSlot.clickWave
+    private var lastVideoSlot: VideoSlot?
+    private var videoRequest = UUID()
+
     private var panel: PetPanel?
     private var petView: PetContentView?
     private var frameClock = FrameClock()
@@ -84,9 +97,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var inputMonitoringSettingsFallbackHint = false
     private var accessibilitySettingsFallbackHint = false
 
-    init(preferences: PetPreferences = PetPreferences(),
+    init(preferences: PetPreferences = PetPreferences(), orcaTracker: OrcaWindowTracker = OrcaWindowTracker(),
          idleEngine: IdleCompanionEngine = IdleCompanionEngine(seed: UInt64.random(in: 1...UInt64.max)),
          monotonicNow: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.orcaTracker = orcaTracker
         self.idleEngine = idleEngine
         self.monotonicNow = monotonicNow
         self.preferences = preferences
@@ -107,6 +121,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             observedProcess = orcaTracker.currentOrcaProcessStatus()
             director.observeOrcaProcess(isRunning: observedProcess.isRunning, establishesBaseline: true)
             setupPetPanel(sheet: sheet)
+            if let launchVideoPack { loadVideo(launchVideoPack, persist: false) }
+            else if preferences.rendererBackend == .videoAlpha, let path = preferences.videoPackPath {
+                loadVideo(URL(fileURLWithPath: path), persist: false)
+            }
             setupEnhancements()
             setupOrcaPolling()
             setupDeviceMonitors()
@@ -120,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        petView?.video?.unload()
         recordVisiblePresenceIfNeeded()
         placementSource = .hidden
         resetGrumpiness()
@@ -176,6 +195,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         view.setBadgeImages(sheet.badgeImages)
         view.setRenderingMode(sheet.manifest.effectiveRenderingMode)
 
+        view.onDrop = { [weak self] url in
+            if url.hasDirectoryPath { self?.loadVideo(url) } else { self?.importVideo(url) }
+        }
+        view.onVideoClick = { [weak self] zone in
+            guard let self else { return }
+            videoClick = zone == .body ? .pokeBody : (zone == .tail ? .touchTail : .clickWave)
+            handleSingleClick()
+        }
         view.onSingleClick = { [weak self] in
             self?.handleSingleClick()
         }
@@ -571,6 +598,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             updateSettingsWindow()
         }
 
+        if restart { lastVideoSlot = nil }
         if changed || skippedRelease { stopFrameTimer() }
         renderCurrentFrame()
         scheduleNextFrameIfNeeded()
@@ -583,6 +611,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func renderCurrentFrame() {
         guard isPanelVisible, let animator, let spriteSheet, let petView else { return }
+        if let video = petView.video, let videoRoot {
+            video.setVisible(true)
+            video.setDragHeld(stateController.isDragging)
+            guard !finishingVideoOneShot else { return }
+            let slot = videoSlot(for: stateController)
+            if lastVideoSlot != slot {
+                lastVideoSlot = slot
+                preparedReturn = nil
+                if let command = videoDirector?.request(slot, interrupt: stateController.isDragging || stateController.interaction == .clicking || stateController.interaction == .doubleClicking, restart: true) {
+                    video.play(command, root: videoRoot)
+                }
+            }
+            video.prepareSuccessor()
+            return
+        }
         if activeEdgePeek != nil && !animator.isDisplayingEdgePeek { restoreEdgeOrigin() }
         let presentation = stateController.presentation
         var index = animator.displayedFrameIndex
@@ -605,7 +648,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func scheduleNextFrameIfNeeded() {
-        guard frameTimer == nil else { return }
+        guard petView?.video == nil, frameTimer == nil else { return }
         guard isPanelVisible, !orcaTracker.isScreenLocked, !orcaTracker.isSystemAsleep,
               let animator else { return }
         let durationMs: Int
@@ -689,29 +732,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         case .finished:
             stopFrameTimer()
-            let finishedStartled = stateController.interaction == .wakingStartled
-            let finishedOneShotIdle = (stateController.interaction == nil && stateController.idleActivity?.isOneShot == true)
-            if stateController.handleAnimationFinished() {
-                if finishingDirectorStep { director.noteCurrentStepFinished(now: now) }
-                if finishedOneShotIdle {
-                    idleEngine.noteOneShotActivityFinished(now: now, context: currentIdleScheduleContext(now: now, process: observedProcess))
-                }
-                advanceTypingStateIfNeeded()
-                activatePendingPouting()
-                syncPresentation(resetAnimationIfSame: false)
-                petView?.refreshHeadHover()
-                if finishedStartled {
-                    director.noteStartledWakeFinished(baseState: stateController.baseState,
-                        canStartIdleSequence: canRunIdleCompanion, now: now)
-                }
-                syncIdleCompanion()
-            } else {
-                renderCurrentFrame()
-            }
+            finishPresentation(now: now, finishingDirectorStep: finishingDirectorStep)
 
         case .unchanged:
             break
         }
+    }
+
+    @discardableResult
+    private func finishPresentation(now: TimeInterval, finishingDirectorStep: Bool) -> Bool {
+        let finishedStartled = stateController.interaction == .wakingStartled
+        let finishedOneShotIdle = (stateController.interaction == nil && stateController.idleActivity?.isOneShot == true)
+        if stateController.handleAnimationFinished() {
+            if finishingDirectorStep { director.noteCurrentStepFinished(now: now) }
+            if finishedOneShotIdle {
+                idleEngine.noteOneShotActivityFinished(now: now, context: currentIdleScheduleContext(now: now, process: observedProcess))
+            }
+            advanceTypingStateIfNeeded()
+            activatePendingPouting()
+            syncPresentation(resetAnimationIfSame: false)
+            petView?.refreshHeadHover()
+            if finishedStartled {
+                director.noteStartledWakeFinished(baseState: stateController.baseState,
+                    canStartIdleSequence: canRunIdleCompanion, now: now)
+            }
+            syncIdleCompanion()
+            return true
+        }
+        renderCurrentFrame()
+        return false
     }
 
     // MARK: - Autonomous Idle Companion
@@ -1065,6 +1114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleDragMoved(proposedOrigin: CGPoint, deltaX: Double, cursorX: Double) {
+        petView?.video?.drag(by: proposedOrigin.x - dragPointerOrigin.x, dy: proposedOrigin.y - dragPointerOrigin.y)
         if shake.noteCursor(x: cursorX, now: monotonicNow()) { noteRoughInterruption(dragging: true, shook: true) }
         dragPointerOrigin = proposedOrigin
         stateController.updateDrag(deltaX: deltaX)
@@ -1160,7 +1210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func finishDragPresentation(allowLanding: Bool = true, edgeDecision: EdgePeekDecision = .none) {
-        let playLanding = allowLanding && previewStateOverride == nil && spriteSheet?.manifest.hasDeclaredState(.landing) == true
+        let playLanding = petView?.video == nil && allowLanding && previewStateOverride == nil && spriteSheet?.manifest.hasDeclaredState(.landing) == true
         stateController.endDrag(playLanding: playLanding && edgeDecision == .none)
         advanceTypingStateIfNeeded()
         if edgeDecision != .none && canRunIdleCompanion {
@@ -1492,6 +1542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func hidePanel() {
+        petView?.video?.setVisible(false)
         stopFrameTimer()
         resetPanelActivities()
         if var animator {
@@ -1582,9 +1633,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func closeSettings() { settingsWindow?.window?.performClose(nil) }
 
-    func menuNeedsUpdate(_ menu: NSMenu) { populateMenu(menu) }
+    func menuNeedsUpdate(_ menu: NSMenu) { populateMenu(menu, rendererOptions: true) }
 
-    private func populateMenu(_ menu: NSMenu) {
+    private func populateMenu(_ menu: NSMenu, rendererOptions: Bool = false) {
         menu.removeAllItems()
         let strings = currentStrings
         if let assetErrorDescription {
@@ -1600,6 +1651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let settings = commandItem(strings[.openSettings], #selector(openSettings(_:)), key: ",")
             settings.representedObject = menu === statusItem?.menu ? statusItem?.button?.window?.screen : panel?.screen
             menu.addItem(settings)
+            if rendererOptions { addVideoMenu(to: menu) }
             menu.addItem(.separator())
             menu.addItem(commandItem(manuallyHidden ? strings.showMiko : strings.hideMiko, #selector(toggleManualVisibility)))
             menu.addItem(commandItem(preferences.isOrcaSyncPaused ? strings.resumeOrcaSync : strings.pauseOrcaSync,
@@ -1767,6 +1819,132 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshPlacementAndVisibility()
     }
 
+    private func videoSlot(for state: PetStateController) -> VideoSlot {
+        VideoSlot(animation: state.presentation.animation, click: state.interaction == .clicking ? videoClick : .clickWave)
+    }
+
+    private func oneShotReturn(after state: PetStateController, advanced: Bool) -> VideoDirectorEngine? {
+        let slot = videoSlot(for: state)
+        let target = advanced || slot != videoDirector?.command?.reason ? slot : .idle
+        if let preparedReturn, preparedReturn.target == target { return preparedReturn.engine }
+        guard var next = videoDirector, next.finished(returningTo: target) != nil else { return nil }
+        preparedReturn = (target, next)
+        return next
+    }
+
+    private func previewVideoSuccessor() -> VideoPlaybackCommand? {
+        guard var next = videoDirector else { return nil }
+        guard next.isPlayingOneShot else { return next.finished() }
+        var state = stateController, sequence = director
+        let finishingStep = state.directorStep != nil
+        let advanced = state.handleAnimationFinished()
+        if advanced && finishingStep {
+            sequence.noteCurrentStepFinished(now: monotonicNow())
+            state.setDirectorStep(sequence.currentStep)
+        }
+        return oneShotReturn(after: state, advanced: advanced)?.command
+    }
+
+    func installVideo(_ root: URL, manifest: VideoPackManifest, persist: Bool) {
+        guard let petView else { return }
+        let video = VideoPetView(frame: petView.bounds)
+        video.hitZones = manifest.hitZones
+        video.showsSpeechBubble = preferences.showsSpeechBubble
+        video.successor = { [weak self] in self?.previewVideoSuccessor() }
+        video.onFinished = { [weak self, weak video] command in
+            guard let self, let video, self.petView?.video === video, self.videoDirector?.command == command else { return }
+            if self.videoDirector?.isPlayingOneShot == true {
+                // Settle all app arbitration before publishing one successor to the player.
+                self.finishingVideoOneShot = true
+                let advanced = self.finishPresentation(now: self.monotonicNow(), finishingDirectorStep: self.stateController.directorStep != nil)
+                self.finishingVideoOneShot = false
+                self.lastVideoSlot = self.videoSlot(for: self.stateController)
+                self.videoDirector = self.oneShotReturn(after: self.stateController, advanced: advanced)
+                self.preparedReturn = nil
+                if let next = self.videoDirector?.command { video.play(next, root: root) }
+            } else if let next = self.videoDirector?.finished() {
+                video.play(next, root: root)
+            }
+        }
+        stopFrameTimer()
+        videoRoot = root
+        sessionVideoPackURL = root
+        preparedReturn = nil
+        videoDirector = VideoDirectorEngine(manifest: manifest, seed: .random(in: 0...UInt64.max))
+        lastVideoSlot = nil
+        petView.installVideo(video)
+        if persist { preferences.videoPackPath = root.path; preferences.rendererBackend = .videoAlpha }
+        renderCurrentFrame()
+    }
+
+    @objc func useClassicRenderer() {
+        videoRequest = UUID()
+        petView?.installVideo(nil)
+        videoRoot = nil; videoDirector = nil; lastVideoSlot = nil
+        preferences.rendererBackend = .sprite2D
+        syncPresentation(resetAnimationIfSame: true)
+    }
+
+    private func addVideoMenu(to menu: NSMenu) {
+        let chinese = currentStrings.language == .zhHans
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: chinese ? "渲染模式" : "Renderer"))
+        let classic = commandItem(chinese ? "经典图集" : "Classic sprites", #selector(useClassicRenderer))
+        classic.state = petView?.video == nil ? .on : .off
+        menu.addItem(classic)
+        let video = commandItem(chinese ? "透明视频（番剧版）" : "Transparent video", #selector(useVideoRenderer))
+        video.state = petView?.video != nil ? .on : .off
+        menu.addItem(video)
+        menu.addItem(.separator())
+        menu.addItem(commandItem(chinese ? "选择视频包目录…" : "Choose video pack…", #selector(chooseVideoPack)))
+        menu.addItem(commandItem(chinese ? "导入单个视频到视频包…" : "Import video into pack…", #selector(chooseVideoFile)))
+        let bubble = commandItem(chinese ? "显示互动气泡" : "Show speech bubbles", #selector(toggleBubbles))
+        bubble.state = preferences.showsSpeechBubble ? .on : .off
+        menu.addItem(bubble)
+    }
+
+    @objc private func toggleBubbles() {
+        preferences.showsSpeechBubble.toggle()
+        petView?.video?.showsSpeechBubble = preferences.showsSpeechBubble
+    }
+    @objc private func useVideoRenderer() {
+        if let root = sessionVideoPackURL ?? preferences.videoPackPath.map({ URL(fileURLWithPath: $0) }) {
+            loadVideo(root, persist: false, rememberRenderer: true)
+        }
+        else { chooseVideoPack() }
+    }
+    @objc private func chooseVideoPack() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false
+        if panel.runModal() == .OK, let url = panel.url { loadVideo(url) }
+    }
+    @objc private func chooseVideoFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.quickTimeMovie, .mpeg4Movie]
+        if panel.runModal() == .OK, let url = panel.url { importVideo(url) }
+    }
+    private func importVideo(_ url: URL) {
+        let root = sessionVideoPackURL ?? preferences.videoPackPath.map { URL(fileURLWithPath: $0) }
+            ?? URL.applicationSupportDirectory.appendingPathComponent("MikoPet/VideoPack")
+        loadVideo(root, adding: url)
+    }
+    private func loadVideo(_ root: URL, persist: Bool = true, rememberRenderer: Bool = false, adding source: URL? = nil) {
+        let request = UUID()
+        videoRequest = request
+        Task {
+            do {
+                if let source { try await VideoPackLibrary.importClip(source, to: root) }
+                else { _ = try await VideoPackLibrary.verify(root) }
+                guard request == videoRequest else { return }
+                installVideo(root, manifest: try VideoPackManifest.load(in: root), persist: persist)
+                if rememberRenderer { preferences.rendererBackend = .videoAlpha }
+            } catch {
+                guard request == videoRequest else { return }
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
     @objc private func quitApp() {
         NSApplication.shared.terminate(nil)
     }
@@ -1777,6 +1955,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 struct MikoPetApp {
     static func main() {
         let args = CommandLine.arguments
+        if let command = args.dropFirst().first, VideoCommands.offline.contains(command) {
+            Task {
+                do { try await VideoCommands.run(Array(args.dropFirst())); exit(0) }
+                catch { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)); exit(1) }
+            }
+            dispatchMain()
+        }
         let verify = args.count == 3 && args[1] == "--verify-assets"
         let package = args.count == 4 && args[1] == "--package-assets"
         if verify || package {
@@ -1800,6 +1985,13 @@ struct MikoPetApp {
         app.setActivationPolicy(.accessory)
 
         let delegate = AppDelegate()
+        if args.contains("--renderer") || args.contains("--video-pack") {
+            guard args.count == 5, args[1] == "--renderer", args[2] == "video", args[3] == "--video-pack" else {
+                FileHandle.standardError.write(Data("Usage: MikoPet --renderer video --video-pack <directory>\n".utf8))
+                exit(1)
+            }
+            delegate.launchVideoPack = URL(fileURLWithPath: args[4], isDirectory: true)
+        }
         app.delegate = delegate
 
         signal(SIGTERM, SIG_IGN)
