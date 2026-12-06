@@ -20,7 +20,7 @@ public final class VideoPetView: NSView {
         var transform: CGAffineTransform?
         var loadTransform: Task<Void, Never>?
 
-        init(root: URL, command: VideoPlaybackCommand, onTransformReady: @escaping @MainActor () -> Void) {
+        init(root: URL, command: VideoPlaybackCommand) {
             self.command = command
             self.root = root
             let item = AVPlayerItem(url: root.appendingPathComponent(command.clipPath))
@@ -29,7 +29,6 @@ public final class VideoPetView: NSView {
                 guard let track = try? await asset.loadTracks(withMediaType: .video).first,
                       let transform = try? await track.load(.preferredTransform), !Task.isCancelled else { return }
                 self?.transform = transform
-                onTransformReady()
             }
             player.isMuted = true
             player.actionAtItemEnd = command.shouldLoop ? .advance : .pause
@@ -180,7 +179,7 @@ public final class VideoPetView: NSView {
 
     private func load(_ command: VideoPlaybackCommand, root: URL, at index: Int) {
         slots[index]?.stop()
-        let slot = Slot(root: root, command: command) { [weak self] in self?.revealIfReady() }
+        let slot = Slot(root: root, command: command)
         slots[index] = slot
         slot.layer.frame = canvas.bounds
         canvas.addSublayer(slot.layer)
@@ -200,7 +199,7 @@ public final class VideoPetView: NSView {
     }
 
     private func revealIfReady() {
-        guard visible, let next = pending, let slot = slots[next], slot.transform != nil, slot.layer.isReadyForDisplay else { return }
+        guard visible, let next = pending, let slot = slots[next], slot.layer.isReadyForDisplay else { return }
         let oldIndex = current
         let old = oldIndex.flatMap { slots[$0] }
         pending = nil; current = next; slot.ready = nil
