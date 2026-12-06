@@ -171,6 +171,27 @@ struct VideoRevisionTests {
         #expect(scene.prefs.videoPackPath == (hasStoredPack ? a.path : nil) && scene.prefs.rendererBackend == .videoAlpha)
     }
 
+    @Test func softwareHEVCPreservesAlpha() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("software.mov")
+        let writer = try MovieWriter(url: url, width: 128, height: 128, fps: 12, enableHardwareAcceleration: false)
+        var frame = ChromaFrame(width: 128, height: 128)
+        try frame.draw {
+            $0.setFillColor(gray: 1, alpha: 1)
+            $0.fill(CGRect(x: 32, y: 32, width: 64, height: 64))
+        }
+        for i in 0..<3 { try await writer.append(frame, at: CMTime(value: Int64(i), timescale: 12)) }
+        try await writer.finish(at: CMTime(value: 3, timescale: 12))
+
+        let inspection = try await MovieInspection.inspect(url, width: 128, height: 128)
+        #expect(inspection.hasAlpha && inspection.frames == 3)
+        let reader = try await VideoReader(url)
+        let decoded = try #require(try await reader.next()?.pixels)
+        #expect(decoded.bytes[3] == 0)
+        #expect(decoded.bytes[(64 * decoded.width + 64) * 4 + 3] == 255)
+    }
+
     @Test func countsFullyOffCanvasFramesButSkipsEmptySourceFrames() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

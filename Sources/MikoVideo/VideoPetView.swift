@@ -69,11 +69,7 @@ public final class VideoPetView: NSView {
             guard let item = player.currentItem, let output = item.outputs.first as? AVPlayerItemVideoOutput else { return .transparent }
             if sampledItem !== item { sampledItem = item; lastSample = nil }
             let time = output.itemTime(forHostTime: CACurrentMediaTime())
-            if #available(macOS 26.0, *) {
-                if let pixel = output.pixelBufferAndDisplayTime(forItemTime: time).pixelBuffer {
-                    pixel.withUnsafeBuffer { self.lastSample = $0 }
-                }
-            } else if let pixel = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
+            if let pixel = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) {
                 lastSample = pixel
             }
             guard let pixel = lastSample, CVPixelBufferLockBaseAddress(pixel, .readOnly) == kCVReturnSuccess else { return .transparent }

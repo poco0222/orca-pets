@@ -36,8 +36,9 @@
 - **最终交付必检（2026-12-06 实跑全部退出 0）**：
   - Shell 语法检查（`bash -n` 逐个检查 `Scripts/build_app.sh`、`Scripts/setup_local_signing.sh`、`Scripts/install_app.sh`）：均退出 0。
   - C 运动模块检查（`clang -fsyntax-only -Wall -Wextra -ISources/MikoMotion/include Sources/MikoMotion/MikoMotion.c`）：零诊断退出 0。
-  - 严格 Swift 全量单测（`swift test -Xswiftc -warnings-as-errors`）：**215 / 215 项测试（29 个套件）全部通过**（含 199 项既有测试、9 项首轮视频测试与 7 项复核回归测试），零 Swift 源码警告。
+  - 严格 Swift 全量单测（`swift test -Xswiftc -warnings-as-errors`）：**216 / 216 项测试（29 个套件）全部通过**（含 199 项既有测试、9 项首轮视频测试与 8 项复核/软编回归测试），零 Swift 源码警告。
   - Release 构建、资产与严格验签：`bash Scripts/build_app.sh --release`、`plutil -lint dist/MikoPet.app/Contents/Info.plist`（`OK`）、`dist/MikoPet.app/Contents/MacOS/MikoPet --verify-assets Assets`（`Verified manifest v4, 31 states, 4 badges.`）与 `codesign --verify --deep --strict dist/MikoPet.app` 均退出 0。
+  - GitHub Actions `macos-26` CI 挂死修复：首轮 CI 因虚拟化 runner 缺乏硬件 HEVC-with-Alpha 编码器且 macOS 26 `AVAssetWriter.inputPixelBufferReceiver` 在编码器失败时无限挂起导致 15 分钟超时；已改为 `EnableHardwareAcceleratedVideoEncoder`（真机优先硬编、VM/CI 自动回退原生软编）、统一经典 `AVAssetReaderTrackOutput` / `AVAssetWriterInputPixelBufferAdaptor` + 状态/取消检查、修复 `VideoPetView` `copyPixelBuffer` 缓冲持有，并补充 `softwareHEVCPreservesAlpha` 回归测试。
 - **独立只读复核与定向复验闭环**：
   - 首轮独立只读复核（Codex Astra）检出 7 项阻断：交叉淡化撤层过早、单次动作结束双跳、水平/垂直拖拽停稳后继续解码、前景整体移出画布漏报、旋转元数据导致命中和审片方向错误、模式往返丢失 CLI 临时包、历史入库报告可能跨越包目录。
   - 全部 7 项阻断完成修复并补充 `VideoRevisionTests` 回归用例（7 个测试函数覆盖 12 个场景）；二轮独立只读定向复验全部通过，**首轮 7 项阻断 100% 闭合**；1080p 30 fps 300 帧素材原生入库用时 3.95 s、峰值常驻内存 175.0 MiB，回读 300 帧完整。

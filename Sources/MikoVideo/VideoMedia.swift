@@ -22,7 +22,7 @@ final class VideoReader {
     let fps: Double
     let transform: CGAffineTransform
     private let reader: AVAssetReader
-    private let read: () async throws -> DecodedFrame?
+    private let output: AVAssetReaderTrackOutput
 
     init(_ url: URL) async throws {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
@@ -33,78 +33,63 @@ final class VideoReader {
         transform = try await track.load(.preferredTransform)
         let reader = try AVAssetReader(asset: asset)
         self.reader = reader
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
         ])
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw VideoError("Unsupported video track") }
-        if #available(macOS 26.0, *) {
-            let provider = reader.outputProvider(for: output)
-            try reader.start()
-            read = {
-                guard let sample = try await provider.next() else { return nil }
-                return try sample.withUnsafeSampleBuffer { try DecodedFrame($0) }
-            }
-        } else {
-            reader.add(output)
-            guard reader.startReading() else { throw reader.error ?? VideoError("Cannot start decoder") }
-            read = { try output.copyNextSampleBuffer().map(DecodedFrame.init) }
-        }
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? VideoError("Cannot start decoder") }
     }
 
     func next() async throws -> DecodedFrame? {
-        let frame = try await read()
-        if frame == nil, reader.status != .completed { throw reader.error ?? VideoError("Incomplete video track") }
-        return frame
+        if let sample = output.copyNextSampleBuffer() { return try DecodedFrame(sample) }
+        guard reader.status == .completed else { throw reader.error ?? VideoError("Incomplete video track") }
+        return nil
     }
 }
 
 final class MovieWriter {
-    let writer: AVAssetWriter
-    private let appendFrame: (ChromaFrame, CMTime) async throws -> Void
-    private let finishInput: () -> Void
+    private let writer: AVAssetWriter
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
 
-    init(url: URL, width: Int, height: Int, fps: Double, codec: AVVideoCodecType = .hevcWithAlpha) throws {
+    init(url: URL, width: Int, height: Int, fps: Double, codec: AVVideoCodecType = .hevcWithAlpha,
+         enableHardwareAcceleration: Bool = true) throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: url.pathExtension.lowercased() == "mp4" ? .mp4 : .mov)
         self.writer = writer
         var settings: [String: Any] = [AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height]
         if codec == .hevcWithAlpha {
-            settings[AVVideoEncoderSpecificationKey] = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true]
+            settings[AVVideoEncoderSpecificationKey] = [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: enableHardwareAcceleration
+            ]
             settings[AVVideoCompressionPropertiesKey] = [
                 kVTCompressionPropertyKey_TargetQualityForAlpha as String: 0.95,
                 AVVideoExpectedSourceFrameRateKey: fps, AVVideoQualityKey: 0.9
             ]
         }
-        guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw VideoError("Hardware encoder rejected settings") }
+        guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw VideoError("Video encoder rejected settings") }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         guard writer.canAdd(input) else { throw VideoError("Cannot attach video encoder") }
-        if #available(macOS 26.0, *) {
-            let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: nil)
-            try writer.start()
-            appendFrame = { frame, time in
-                try await receiver.append(CVReadOnlyPixelBuffer(unsafeBuffer: frame.pixelBuffer()), with: time)
-            }
-            finishInput = { receiver.finish() }
-        } else {
-            let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
-            writer.add(input)
-            guard writer.startWriting() else { throw writer.error ?? VideoError("Cannot start encoder") }
-            appendFrame = { frame, time in
-                while !input.isReadyForMoreMediaData {
-                    guard writer.status == .writing else { throw writer.error ?? VideoError("Encoder stopped") }
-                    try await Task.sleep(for: .milliseconds(2))
-                }
-                guard try adaptor.append(frame.pixelBuffer(), withPresentationTime: time) else { throw writer.error ?? VideoError("Cannot append frame") }
-            }
-            finishInput = { input.markAsFinished() }
-        }
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? VideoError("Cannot start encoder") }
         writer.startSession(atSourceTime: .zero)
     }
 
-    func append(_ frame: ChromaFrame, at time: CMTime) async throws { try await appendFrame(frame, time) }
+    func append(_ frame: ChromaFrame, at time: CMTime) async throws {
+        while true {
+            try Task.checkCancellation()
+            guard writer.status == .writing else { throw writer.error ?? VideoError("Encoder stopped") }
+            if adaptor.assetWriterInput.isReadyForMoreMediaData { break }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        guard try adaptor.append(frame.pixelBuffer(), withPresentationTime: time) else { throw writer.error ?? VideoError("Cannot append frame") }
+    }
+
     func finish(at end: CMTime) async throws {
+        guard writer.status == .writing else { throw writer.error ?? VideoError("Encoder stopped") }
         writer.endSession(atSourceTime: end)
-        finishInput()
+        adaptor.assetWriterInput.markAsFinished()
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? VideoError("Incomplete movie") }
     }
