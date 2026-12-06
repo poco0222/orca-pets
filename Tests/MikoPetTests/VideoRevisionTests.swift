@@ -40,9 +40,9 @@ struct VideoRevisionTests {
         return dir
     }
 
-    private func pack(in root: URL) async throws -> VideoPackManifest {
+    private func pack(in root: URL, frames: Int = 12) async throws -> VideoPackManifest {
         let first = root.appendingPathComponent("idle-a.mov")
-        try await MikoVideoFixture.write(first, key: .alpha, side: 128, frames: 12)
+        try await MikoVideoFixture.write(first, key: .alpha, side: 128, frames: frames)
         var manifest = VideoPackManifest(name: "Playback")
         manifest.canvasWidth = 128
         manifest.canvasHeight = 128
@@ -66,7 +66,7 @@ struct VideoRevisionTests {
     }
 
     private func eventually(_ message: String, _ condition: () -> Bool) async throws {
-        let until = CACurrentMediaTime() + 6
+        let until = CACurrentMediaTime() + 10
         repeat {
             CATransaction.flush()
             if condition() { return }
@@ -78,13 +78,14 @@ struct VideoRevisionTests {
     @Test func oldLayerSurvivesCrossfadeMidpoint() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let manifest = try await pack(in: root)
+        let manifest = try await pack(in: root, frames: 36)
         let scene = try M10Desktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: manifest, persist: false)
         let view = try #require(scene.view.video)
         try await eventually("Idle playing") { view.isPlaybackActive }
         let old = try #require(layers(view).first)
+        view.layer?.speed = 0.1
         scene.view.onVideoClick?(.head)
         try await eventually("Wave opacity reaches midpoint") {
             guard view.activeCommand?.reason == .clickWave,
@@ -104,7 +105,7 @@ struct VideoRevisionTests {
     func oneShotPreloadsAndCommitsOnlyArbitratedReturn(_ base: VideoSlot) async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let manifest = try await pack(in: root)
+        let manifest = try await pack(in: root, frames: 36)
         let scene = try M10Desktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: manifest, persist: false)

@@ -227,7 +227,7 @@ public final class VideoPetView: NSView {
         let duration = Double(slot.command.crossfadeMs) / 1000
         if let old {
             CATransaction.setCompletionBlock { [weak self, weak old] in
-                Task { @MainActor in
+                DispatchQueue.main.async { [weak self, weak old] in
                     guard let self, let old, let oldIndex, self.slots[oldIndex] === old, self.current != oldIndex else { return }
                     old.stop(); self.slots[oldIndex] = nil
                     self.prepareSuccessor()
