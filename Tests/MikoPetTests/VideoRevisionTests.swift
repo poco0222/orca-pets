@@ -65,14 +65,14 @@ struct VideoRevisionTests {
         (layer.player?.currentItem?.asset as? AVURLAsset)?.url
     }
 
-    private func eventually(_ message: String, _ condition: () -> Bool) async throws {
+    private func eventually(_ message: @autoclosure () -> String, _ condition: () -> Bool) async throws {
         let until = CACurrentMediaTime() + 10
         repeat {
             CATransaction.flush()
             if condition() { return }
             try await Task.sleep(for: .milliseconds(4))
         } while CACurrentMediaTime() < until
-        try #require(condition(), Comment(rawValue: message))
+        try #require(condition(), Comment(rawValue: message()))
     }
 
     @Test func oldLayerSurvivesCrossfadeMidpoint() async throws {
@@ -87,7 +87,16 @@ struct VideoRevisionTests {
         let old = try #require(layers(view).first)
         view.layer?.speed = 0.1
         scene.view.onVideoClick?(.head)
-        try await eventually("Wave opacity reaches midpoint") {
+        func midpointFailureMessage() -> String {
+            let layers = self.layers(view)
+            let details = layers.map { layer in
+                let presentationOpacity = layer.presentation().map { String($0.opacity) } ?? "nil"
+                return "clip=\(clip(layer)?.lastPathComponent ?? "nil") modelOpacity=\(layer.opacity) presentationOpacity=\(presentationOpacity) ready=\(layer.isReadyForDisplay)"
+            }
+            let active = view.activeCommand.map { "\($0.reason.rawValue)/\($0.clipPath)" } ?? "nil"
+            return "Wave opacity reaches midpoint: active=\(active) layers.count=\(layers.count) [\(details.joined(separator: ", "))]"
+        }
+        try await eventually(midpointFailureMessage()) {
             guard view.activeCommand?.reason == .clickWave,
                   let alpha = self.layers(view).last?.presentation()?.opacity else { return false }
             return (0.30...0.70).contains(alpha)
