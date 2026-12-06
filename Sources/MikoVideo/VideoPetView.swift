@@ -14,6 +14,7 @@ public final class VideoPetView: NSView {
         var looper: AVPlayerLooper?
         var ready: NSKeyValueObservation?
         var itemChanged: NSKeyValueObservation?
+        var looperStatus: NSKeyValueObservation?
         var end: NSObjectProtocol?
         weak var sampledItem: AVPlayerItem?
         var lastSample: CVPixelBuffer?
@@ -33,19 +34,27 @@ public final class VideoPetView: NSView {
             player.isMuted = true
             player.actionAtItemEnd = command.shouldLoop ? .advance : .pause
             player.automaticallyWaitsToMinimizeStalling = false
-            layer.player = player
             layer.videoGravity = .resizeAspect
             layer.backgroundColor = NSColor.clear.cgColor
             layer.opacity = 0
-            if command.shouldLoop { looper = AVPlayerLooper(player: player, templateItem: item) }
-            else { player.insert(item, after: nil) }
-            itemChanged = player.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
-                Task { @MainActor in self?.attachOutput() }
+            if command.shouldLoop {
+                let looper = AVPlayerLooper(player: player, templateItem: item)
+                self.looper = looper
+                looperStatus = looper.observe(\.status, options: [.initial, .new]) { @Sendable [weak self] _, _ in
+                    self?.loopItemsChanged()
+                }
+                itemChanged = player.observe(\.currentItem, options: [.initial, .new]) { @Sendable [weak self] _, _ in
+                    self?.loopItemsChanged()
+                }
+            } else {
+                attachOutput(to: item)
+                player.insert(item, after: nil)
+                layer.player = player
             }
         }
         func stop() {
             loadTransform?.cancel()
-            ready = nil; itemChanged = nil
+            ready = nil; itemChanged = nil; looperStatus = nil
             if let end { NotificationCenter.default.removeObserver(end); self.end = nil }
             player.pause()
             looper?.disableLooping()
@@ -56,12 +65,23 @@ public final class VideoPetView: NSView {
             lastSample = nil
         }
 
-        func attachOutput() {
-            // A looper plays replicas of the template. Attach before they become current so short clips never pause to reconfigure their decoder.
-            for item in looper?.loopingPlayerItems ?? player.items() where item.outputs.isEmpty {
-                let tap = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-                item.add(tap)
+        private nonisolated func loopItemsChanged() {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { attachOutput() }
+            } else {
+                DispatchQueue.main.async { [weak self] in self?.attachOutput() }
             }
+        }
+
+        private func attachOutput() {
+            guard let replicas = looper?.loopingPlayerItems, !replicas.isEmpty else { return }
+            for item in replicas where item.outputs.isEmpty { attachOutput(to: item) }
+            // Let the layer decode its first frame only after the replicas have their sampling outputs.
+            if layer.player == nil { layer.player = player }
+        }
+
+        private func attachOutput(to item: AVPlayerItem) {
+            item.add(AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]))
         }
 
         func zone(at point: CGPoint, hitZones: VideoHitZones) -> VideoTouchZone {
@@ -183,7 +203,6 @@ public final class VideoPetView: NSView {
         slots[index] = slot
         slot.layer.frame = canvas.bounds
         canvas.addSublayer(slot.layer)
-        slot.attachOutput()
         if !command.shouldLoop {
             slot.end = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: slot.player.currentItem, queue: .main) { [weak self, weak slot] _ in
                 MainActor.assumeIsolated {
@@ -193,8 +212,8 @@ public final class VideoPetView: NSView {
                 }
             }
         }
-        slot.ready = slot.layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
-            Task { @MainActor in self?.revealIfReady() }
+        slot.ready = slot.layer.observe(\.isReadyForDisplay, options: [.initial, .new]) { @Sendable [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in self?.revealIfReady() }
         }
     }
 

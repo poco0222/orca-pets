@@ -134,7 +134,8 @@ struct VideoRevisionTests {
         }
         let prepared = try #require(layers(view).first { $0 !== outgoing && clip($0)?.lastPathComponent == expected && $0.opacity == 0 })
         try await eventually("One-shot finished") { finished.count == 1 }
-        #expect(finished[0]?.clipPath == expected && finished[0]?.reason == base)
+        #expect(finished[0]?.clipPath == expected && finished[0]?.reason == base,
+                "base=\(base.rawValue) expected=\(expected) finished=\(finished[0]?.clipPath ?? "nil") active=\(view.activeCommand?.clipPath ?? "nil") preparedReady=\(prepared.isReadyForDisplay) outputs=\(prepared.player?.currentItem?.outputs.count ?? -1) slots=\(view.slotCount)")
         try await eventually("Only prepared player remains") { view.slotCount == 1 }
         #expect(layers(view).first === prepared && view.activeCommand == finished[0])
         print("Return from clickWave, base=\(base.rawValue), preloaded=\(expected), committed=\(finished[0]?.clipPath ?? "nil"), completions=\(finished.count)")
