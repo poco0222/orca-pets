@@ -47,13 +47,11 @@ struct LocalizationTests {
 
         let syncStatuses: [OrcaSyncStatus] = [.live, .livePartial, .paused, .orcaOffline, .reconnecting, .cliUnavailable]
         for status in syncStatuses {
-            #expect(!zh.syncStatusTitle(status, isPreview: false, isPaused: false).isEmpty)
-            #expect(!en.syncStatusTitle(status, isPreview: false, isPaused: false).isEmpty)
+            #expect(!zh.syncStatusTitle(status, isPaused: false).isEmpty)
+            #expect(!en.syncStatusTitle(status, isPaused: false).isEmpty)
         }
-        #expect(zh.syncStatusTitle(.live, isPreview: true, isPaused: false) == "预览")
-        #expect(en.syncStatusTitle(.live, isPreview: true, isPaused: false) == "Preview")
-        #expect(zh.syncStatusTitle(.live, isPreview: false, isPaused: true) == "已暂停")
-        #expect(en.syncStatusTitle(.live, isPreview: false, isPaused: true) == "Paused")
+        #expect(zh.syncStatusTitle(.live, isPaused: true) == "已暂停")
+        #expect(en.syncStatusTitle(.live, isPaused: true) == "Paused")
 
         let keyboardStatuses: [KeyboardSyncStatus] = [.off, .permissionNeeded, .standby, .active, .pausedSecureInput, .unavailable]
         for status in keyboardStatuses {

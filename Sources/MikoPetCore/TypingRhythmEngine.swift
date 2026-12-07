@@ -16,10 +16,9 @@ public struct TypingRhythmEngine: Equatable, Sendable {
     private var lastTapTime: TimeInterval?
     private var lastStepTime: TimeInterval?
     private var acceptedStepTimes: [TimeInterval] = []
-    private var ordinaryFrame = 0
-    private var isResting = false
-    public private(set) var currentFrame: Int?
-    public var isActive: Bool { currentFrame != nil }
+    public enum Activity: Equatable, Sendable { case active, burst, resting }
+    public private(set) var activity: Activity?
+    public var isActive: Bool { activity != nil }
 
     public init(
         minStepInterval: TimeInterval = Self.defaultMinStepInterval,
@@ -38,52 +37,47 @@ public struct TypingRhythmEngine: Equatable, Sendable {
     }
 
     @discardableResult
-    public mutating func registerTap(now: TimeInterval) -> Int {
+    public mutating func registerTap(now: TimeInterval) -> Activity {
         advance(now: now)
-        let startsStroke = !isActive || isResting
+        let startsStroke = !isActive || activity == .resting
         lastTapTime = now
-        if !startsStroke, let lastStepTime, now < lastStepTime + minStepInterval, let currentFrame {
-            return currentFrame
+        if !startsStroke, let lastStepTime, now < lastStepTime + minStepInterval, let activity {
+            return activity
         }
 
         lastStepTime = now
-        isResting = false
-        ordinaryFrame = startsStroke ? 1 : (ordinaryFrame + 1) % 4
         acceptedStepTimes.removeAll { $0 < now - burstWindow }
         if acceptedStepTimes.count == burstThreshold { acceptedStepTimes.removeFirst() }
         acceptedStepTimes.append(now)
-        let burst = !startsStroke && currentFrame != 5 && acceptedStepTimes.count == burstThreshold
+        let burst = !startsStroke && activity != .burst && acceptedStepTimes.count == burstThreshold
         if burst { acceptedStepTimes.removeAll(keepingCapacity: true) }
-        let frame = burst ? 5 : ordinaryFrame
-        currentFrame = frame
-        return frame
+        let result: Activity = burst ? .burst : .active
+        activity = result
+        return result
     }
 
     @discardableResult
-    public mutating func advance(now: TimeInterval) -> Int? {
+    public mutating func advance(now: TimeInterval) -> Activity? {
         guard let lastTapTime else { return nil }
         if now >= lastTapTime + holdDuration {
             reset()
         } else if now >= lastTapTime + idlePoseDelay {
-            isResting = true
-            currentFrame = 0
+            activity = .resting
         }
-        return currentFrame
+        return activity
     }
 
     public func nextDeadline(now: TimeInterval) -> TimeInterval? {
         guard let lastTapTime else { return nil }
         let end = lastTapTime + holdDuration
         if now >= end { return now }
-        return isResting ? end : lastTapTime + idlePoseDelay
+        return activity == .resting ? end : lastTapTime + idlePoseDelay
     }
 
     public mutating func reset() {
         lastTapTime = nil
         lastStepTime = nil
         acceptedStepTimes.removeAll(keepingCapacity: true)
-        currentFrame = nil
-        ordinaryFrame = 0
-        isResting = false
+        activity = nil
     }
 }

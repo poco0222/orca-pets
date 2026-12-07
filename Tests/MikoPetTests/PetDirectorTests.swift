@@ -75,51 +75,17 @@ struct PetDirectorTests {
         #expect(director.activeSequence == nil)
     }
 
-    @Test func comeBackLandingHandsOffToReviewAndCoveredWorkFramesResume() throws {
-        let assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Assets")
-        let manifest = try AssetResolver.loadAssets(overrideDirectory: assets).manifest
+    @Test func comebackVideoCompletionHandsOffToReview() throws {
         var director = PetDirector()
         director.handleOrcaEvent(.comebackReview, baseState: .review, displayMode: .dockToOrca, canStartSequence: true, now: 0)
         var pet = PetStateController(baseState: .review)
         pet.setDirectorStep(director.currentStep)
-        #expect(pet.presentation == .init(animation: .cheerJump, badge: .review))
-        var animator = SpriteAnimator(manifest: manifest, initialState: .review)
-        animator.setState(pet.presentation.animation, baseState: pet.baseState)
-        let count = try #require(manifest.state(for: .cheerJump)).frames
-        for _ in 1..<count {
-            animator.advanceFrame()
-            let hold = manifest.isLandingHoldFrame(state: animator.state, frameIndex: animator.frameIndex,
-                                                   durationMs: animator.currentFrameDurationMs)
-            if pet.handleFrameAdvanced(reachedLandingHold: hold) {
-                #expect(animator.currentFrameDurationMs == 6000 && !animator.isFinished)
-                director.noteCurrentStepFinished(now: 1)
-                break
-            }
-        }
-        #expect(director.currentStep == nil && pet.presentation == .init(animation: .review, badge: nil))
-
-        for state in [PetStateName.review, .waiting, .failed, .running] {
-            pet.setBaseState(state)
-            let id: SpriteAnimator.FailurePlaybackID? = state == .failed ? .live(2) : nil
-            pet.applyPresentation(to: &animator, failureAlertID: id)
-            animator.advanceFrame()
-            animator.advanceFrame()
-            let saved = animator.frameIndex
-            pet.handleSingleClick()
-            pet.applyPresentation(to: &animator, failureAlertID: id)
-            pet.setTypingFrame(5)
-            pet.handleAnimationFinished()
-            pet.applyPresentation(to: &animator, failureAlertID: id)
-            pet.cancelTyping()
-            pet.applyPresentation(to: &animator, failureAlertID: id)
-            #expect(animator.state == state && animator.frameIndex == saved)
-            pet.setTypingFrame(5)
-            pet.applyPresentation(to: &animator, failureAlertID: id)
-            pet.cancelTyping()
-            pet.applyPresentation(to: &animator, failureAlertID: id)
-            #expect(animator.state == state && animator.frameIndex == saved)
-        }
+        #expect(pet.currentAnimation == .cheerJump)
+        let completed = pet.handleAnimationFinished()
+        #expect(completed)
+        director.noteCurrentStepFinished(now: 1)
+        pet.setDirectorStep(director.currentStep)
+        #expect(director.currentStep == nil && pet.currentAnimation == .review)
     }
 
     @Test func mouseTypingAndBaseChangesImmediatelyClearDirectorSteps() {
@@ -129,20 +95,20 @@ struct PetDirectorTests {
             pet.setIdleActivity(.sleeping)
             pet.setDirectorStep(step)
             pet.setIdleActivity(.sleeping)
-            #expect(!pet.isSleeping && pet.idleActivity == nil && pet.presentation.animation == .peeking)
+            #expect(!pet.isSleeping && pet.idleActivity == nil && pet.currentAnimation == .peeking)
             let expected: PetStateName
             switch reaction {
             case "click": pet.handleSingleClick(); expected = .waving
             case "double click": pet.handleDoubleClick(); expected = .jumping
             case "hover": _ = pet.handleHoverEnter(now: 1); expected = .petted
-            case "drag": pet.beginDrag(deltaX: -5); expected = .dragged
-            case "typing": pet.setTypingFrame(5); expected = .running
+            case "drag": pet.beginDrag(); expected = .dragged
+            case "typing": pet.setTyping(true); expected = .running
             case "running": pet.setBaseState(.running); expected = .running
             case "waiting": pet.setBaseState(.waiting); expected = .waiting
             default: pet.setBaseState(.failed); expected = .failed
             }
             pet.setDirectorStep(step)
-            #expect(pet.directorStep == nil && pet.presentation.animation == expected)
+            #expect(pet.directorStep == nil && pet.currentAnimation == expected)
         }
 
         var cooling = PetStateController(hoverCooldown: 3)
@@ -256,7 +222,7 @@ extension PetDirectorTests {
             var rhythm = TypingRhythmEngine()
             var director = PetDirector()
             for t in taps {
-                director.noteTypingTap(now: t, isBurst: rhythm.registerTap(now: t) == 5)
+                director.noteTypingTap(now: t, isBurst: rhythm.registerTap(now: t) == .burst)
             }
             let end = try #require(taps.last) + TypingRhythmEngine.defaultHoldDuration
             #expect(rhythm.advance(now: end) == nil)

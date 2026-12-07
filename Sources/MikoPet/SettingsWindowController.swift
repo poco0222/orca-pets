@@ -1,51 +1,54 @@
 import AppKit
 import SwiftUI
+import MikoVideoCore
 import MikoPetCore
 
 @MainActor
-private final class SettingsWindow: NSWindow {
-    var endPreview: (() -> Void)?
+class SettingsWindow: NSWindow {
+    private lazy var closeShortcut: NSMenu = {
+        let menu = NSMenu()
+        let close = menu.addItem(withTitle: "MikoPet", action: #selector(performClose(_:)), keyEquivalent: "w")
+        close.target = self
+        return menu
+    }()
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        super.performKeyEquivalent(with: event) || NSApp.mainMenu?.performKeyEquivalent(with: event) == true
+        closeShortcut.performKeyEquivalent(with: event) || super.performKeyEquivalent(with: event)
+            || NSApp.mainMenu?.performKeyEquivalent(with: event) == true
     }
 
-    override func keyDown(with event: NSEvent) {
-        interpretKeyEvents([event])
-    }
+    override func keyDown(with event: NSEvent) { interpretKeyEvents([event]) }
 
-    override func cancelOperation(_ sender: Any?) {
-        endPreview?()
-    }
+    override func cancelOperation(_ sender: Any?) {}
 }
 
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate {
     let model: SettingsViewModel
-    var onContextChange: (_ regainedFocus: Bool) -> Void = { _ in }
-    var onMove: () -> Void = {}
+    var onFocus: () -> Void = {}
+    var onPreviewChanged: () -> Void = {}
+    private(set) var preview: ActionPreviewWindowController?
+    var previewFrame: CGRect?
     var onClose: (CGRect) -> Void = { _ in }
     private var hadFocus = false
     private let sidebarItem: NSSplitViewItem
     private let detail: NSHostingController<SettingsDetail>
 
-    /// Copy the already decoded launch frame so a sidebar icon cannot retain an evicted sprite sheet.
-    static func thumbnail(from image: CGImage?) -> CGImage? {
-        guard let image, let context = CGContext(data: nil, width: 72, height: 72, bitsPerComponent: 8,
-                                                 bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        let scale = 72 / CGFloat(max(image.width, image.height))
-        let width = CGFloat(image.width) * scale, height = CGFloat(image.height) * scale
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: (72 - width) / 2, y: (72 - height) / 2, width: width, height: height))
-        return context.makeImage()
-    }
-
-    init(model: SettingsViewModel, thumbnail: CGImage?, screen: NSScreen?, previousFrame: CGRect?) {
+    init(model: SettingsViewModel, screen: NSScreen?, previousFrame: CGRect?) {
         self.model = model
         let window = SettingsWindow(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView],
                                     backing: .buffered, defer: false)
         detail = NSHostingController(rootView: SettingsDetail(model: model, page: .general))
+        let thumbnail: NSImage?
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            thumbnail = NSApp.applicationIconImage ?? NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "MikoPet")
+        } else {
+            let candidates = VideoPackResolver(bundled: nil, packaged: false, searchFrom: [
+                URL(fileURLWithPath: FileManager.default.currentDirectoryPath), Bundle.main.executableURL?.deletingLastPathComponent() ?? Bundle.main.bundleURL
+            ]).development
+            thumbnail = candidates.lazy.compactMap { NSImage(contentsOf: $0.deletingLastPathComponent().appendingPathComponent("AppIcon.png")) }.first
+                ?? NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "MikoPet")
+        }
         let sidebar = NSHostingController(rootView: SettingsSidebar(model: model, thumbnail: thumbnail) { [weak detail, weak window] page in
             detail?.rootView = SettingsDetail(model: model, page: page)
             window?.title = model.snapshot.strings[page.title]
@@ -81,9 +84,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         window.toolbar = toolbar
         sizeWindow(window, in: bounds, origin: restoredScreen == nil ? nil : previousFrame?.origin)
         window.delegate = self
-        window.endPreview = { [weak model] in
-            if let model, model.snapshot.preview != nil { model.send(.endPreview) }
-        }
     }
 
     required init?(coder: NSCoder) { fatalError("SettingsWindowController requires a model") }
@@ -108,6 +108,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
             window?.title = snapshot.strings[detail.rootView.page.title]
         }
         model.update(snapshot)
+        preview?.update(strings: snapshot.strings, tempo: snapshot.tempo, bubbles: snapshot.bubbles)
     }
 
     private func sizeWindow(_ window: NSWindow, in bounds: CGRect, origin: CGPoint?, screenChanged: Bool = false) {
@@ -124,12 +125,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
                                width: size.width, height: size.height), display: window.isVisible)
     }
 
-    var anchor: SettingsWindowAnchor? {
-        guard let window, let screen = window.screen else { return nil }
-        return SettingsWindowAnchor(window: window.frame, screen: screen.visibleFrame, appActive: NSApp.isActive,
-                                    windowKey: window.isKeyWindow, visible: window.isVisible, onActiveSpace: window.isOnActiveSpace)
-    }
-
     func present() {
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
@@ -137,24 +132,53 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     func focusChanged() {
-        let focused = anchor != nil
-        guard focused != hadFocus else { return }
-        hadFocus = focused
-        onContextChange(focused)
+        if !NSApp.isActive { hadFocus = false; return }
+        guard !hadFocus, window?.isKeyWindow == true, window?.isVisible == true else { return }
+        hadFocus = true
+        onFocus()
     }
 
     func windowDidBecomeKey(_ notification: Notification) { focusChanged() }
     func windowDidResignKey(_ notification: Notification) { focusChanged() }
-    func windowDidMove(_ notification: Notification) { onMove() }
     func windowDidChangeScreen(_ notification: Notification) {
         if let window, let bounds = window.screen?.visibleFrame {
             sizeWindow(window, in: bounds, origin: window.frame.origin, screenChanged: true)
         }
-        onContextChange(false)
     }
+
+    func showPreview(_ item: VideoPreviewItem, pack: ResolvedVideoPack, suspended: Bool) {
+        guard let window else { return }
+        if let preview {
+            preview.select(item, pack: pack)
+            preview.present()
+        } else {
+            let controller = ActionPreviewWindowController(item: item, pack: pack, settings: model.snapshot,
+                beside: window, previousFrame: previewFrame, suspended: suspended)
+            controller.onClose = { [weak self] frame in
+                self?.previewFrame = frame
+                self?.preview = nil
+                self?.onPreviewChanged()
+            }
+            preview = controller
+            controller.present()
+        }
+        onPreviewChanged()
+    }
+
+    func replacePreviewPack(_ pack: ResolvedVideoPack) {
+        guard let preview else { return }
+        let items = VideoPreviewCatalog(slots: pack.manifest.slots).items
+        if let item = items.first(where: { $0.id == preview.state.item.id }) ?? items.first(where: { $0.slot == .idle }) {
+            preview.select(item, pack: pack)
+        }
+    }
+
+    func closePreview() { preview?.close() }
+    func setPreviewSuspended(_ suspended: Bool) { preview?.setSuspended(suspended) }
 
     func windowWillClose(_ notification: Notification) {
         guard let window else { return }
+        closePreview()
         window.delegate = nil
         onClose(window.frame)
         window.contentViewController = nil

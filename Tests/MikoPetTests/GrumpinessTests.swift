@@ -87,7 +87,7 @@ struct GrumpinessTests {
 
     @Test func activatesAfterP1ThenYieldsToHigherPriority() {
         let initial = pending()
-        for interaction in [PetInteraction.wakingStartled, .clicking, .landing, .doubleClicking, .dragging(direction: .left)] {
+        for interaction in [PetInteraction.wakingStartled, .clicking, .doubleClicking, .dragging] {
             var e = initial
             #expect(e.activatePendingPoutingIfEligible(baseState: .idle, interaction: interaction, isTyping: false,
                                                         canPresent: true, now: 6) == false)
@@ -104,7 +104,7 @@ struct GrumpinessTests {
                 var pet = PetStateController()
                 pet.setPouting(true)
                 pet.setBaseState(state)
-                #expect(!pet.isPouting && pet.presentation.animation == state)
+                #expect(!pet.isPouting && pet.currentAnimation == state)
             }
             for var interrupted in [initial, e] {
                 _ = interrupted.activatePendingPoutingIfEligible(baseState: .idle, interaction: nil, isTyping: true,
@@ -145,14 +145,14 @@ struct GrumpinessTests {
         pet.setIdleActivity(.drinking)
         pet.setDirectorStep(.init(animation: .drowsySit))
         #expect(pet.handleHoverEnter(now: 0) == false)
-        #expect(pet.presentation.animation == .pouting && pet.directorStep == nil && pet.idleActivity == nil)
+        #expect(pet.currentAnimation == .pouting && pet.directorStep == nil && pet.idleActivity == nil)
         var typing = pet
-        typing.setTypingFrame(2)
-        #expect(!typing.isPouting && typing.presentation.animation == .running)
+        typing.setTyping(true)
+        #expect(!typing.isPouting && typing.currentAnimation == .running)
         var dragging = pet
-        dragging.beginDrag(deltaX: 5)
-        #expect(!dragging.isPouting && dragging.presentation.animation == .dragged)
+        dragging.beginDrag()
+        #expect(!dragging.isPouting && dragging.currentAnimation == .dragged)
         pet.setPouting(false)
-        #expect(pet.handleHoverEnter(now: 2) && pet.presentation.animation == .petted)
+        #expect(pet.handleHoverEnter(now: 2) && pet.currentAnimation == .petted)
     }
 }

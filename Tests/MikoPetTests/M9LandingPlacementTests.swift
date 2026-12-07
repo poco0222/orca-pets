@@ -2,18 +2,10 @@ import AppKit
 @testable import MikoPet
 import MikoPetCore
 import Testing
+import MikoVideoCore
 
 @MainActor
 private final class LandingPanel: PetPanel {
-    var statesBeforeMoving: [PetStateName] = []
-
-    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
-        if frameRect != frame, let view = contentView as? PetContentView {
-            statesBeforeMoving.append(view.displayedState)
-        }
-        super.setFrame(frameRect, display: flag)
-    }
-
     override func orderFrontRegardless() {} // Exercise placement without presenting a test window.
 }
 
@@ -30,7 +22,8 @@ struct M9LandingPlacementTests {
         prefs.recordVisiblePresence(at: Date())
         let app = AppDelegate(preferences: prefs)
         let panel = LandingPanel(contentRect: CGRect(x: 0, y: 0, width: prefs.sizePreset.points, height: prefs.sizePreset.points))
-        app.setupPetPanel(sheet: try M10Desktop.sharedSheet.get(), panel: panel)
+        app.setupPetPanel(panel: panel)
+        app.installVideo(VideoTestDesktop.packRoot, manifest: try VideoPackManifest.load(in: VideoTestDesktop.packRoot), persist: false)
         defer { app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)) }
         let view = try #require(panel.contentView as? PetContentView)
         let desktop = CGRect(x: 0, y: 0, width: 1200, height: 900)
@@ -46,10 +39,10 @@ struct M9LandingPlacementTests {
         }
         func beginDrag() {
             view.onDragBegan?(5, CGPoint(x: 0.5, y: 0.5), 10)
-            #expect(view.displayedState == .dragged)
+            #expect(app.currentAnimation == .dragged)
         }
         func shake(at origin: CGPoint) {
-            for x in [30.0, 5, 30, 5, 30] { view.onDragMoved?(origin, x == 30 ? 25 : -25, x) }
+            for x in [30.0, 5, 30, 5, 30] { view.onDragMoved?(origin, x) }
         }
 
         let first = try host(1, x: 100), replacement = try host(2, x: 100)
@@ -58,49 +51,39 @@ struct M9LandingPlacementTests {
         beginDrag()
         shake(at: landingPoint)
         panel.setFrameOrigin(landingPoint)
-        // Identical geometry means refresh cannot mask an incorrectly started landing.
         app.handleDragEnded(finalOrigin: CGPoint(x: 40, y: 50), precomputedDockResolution: replacement)
-        #expect(view.displayedState != .landing && panel.frame.origin == landingPoint)
+        #expect(panel.frame.origin == landingPoint)
         #expect(prefs.orcaDockOffset == .zero && prefs.desktopOrigin == nil)
 
         beginDrag()
         shake(at: landingPoint)
         app.handleDragEnded(finalOrigin: landingPoint, precomputedDockResolution: replacement)
-        #expect(view.displayedState == .landing && panel.frame.origin == landingPoint)
-        for _ in 0..<3 { try #require(app.frameTimer).fire() }
-        panel.statesBeforeMoving = []
+        #expect(panel.frame.origin == landingPoint)
         app.refreshPlacementAndVisibility(precomputedDockResolution: replacement)
-        #expect(view.displayedState == .landing && panel.statesBeforeMoving.isEmpty)
         let moved = try host(2, x: 160)
         app.refreshPlacementAndVisibility(precomputedDockResolution: moved)
         #expect(panel.frame.origin == CGPoint(x: landingPoint.x + 60, y: landingPoint.y))
-        #expect(panel.statesBeforeMoving == [.pouting] && view.displayedState == .pouting)
         #expect(prefs.orcaDockOffset == .zero && prefs.desktopOrigin == nil)
 
         beginDrag()
         app.handleDragEnded(finalOrigin: panel.frame.origin, precomputedDockResolution: moved)
-        #expect(view.displayedState == .landing)
-        panel.statesBeforeMoving = []
         let right = panel.frame.maxX
         prefs.sizePreset = .extraLarge
         app.refreshPlacementAndVisibility(precomputedDockResolution: moved)
         #expect(panel.frame.width == prefs.sizePreset.points && panel.frame.maxX == right)
-        #expect(panel.statesBeforeMoving == [.idle] && view.displayedState == .idle)
         let savedOffset = prefs.orcaDockOffset
         beginDrag()
         app.handleDragEnded(finalOrigin: .zero, precomputedDockResolution: (.notRunning, screens, .notRunning))
-        #expect(view.displayedState == .idle && prefs.orcaDockOffset == savedOffset && prefs.desktopOrigin == nil)
+        #expect(app.currentAnimation == .idle && prefs.orcaDockOffset == savedOffset && prefs.desktopOrigin == nil)
 
         prefs.displayMode = .alwaysOnDesktop
         prefs.desktopOrigin = landingPoint
         app.refreshPlacementAndVisibility(precomputedDockResolution: (.notRunning, screens, .notRunning))
         beginDrag()
         app.handleDragEnded(finalOrigin: landingPoint, precomputedDockResolution: (.notRunning, screens, .notRunning))
-        #expect(view.displayedState == .landing)
         let desktopRight = panel.frame.maxX
-        panel.statesBeforeMoving = []
         app.performSettingsCommand(.size(.small))
-        #expect(panel.statesBeforeMoving == [.idle] && panel.frame.maxX == desktopRight)
+        #expect(panel.frame.maxX == desktopRight)
         #expect(panel.frame.minY == landingPoint.y && prefs.desktopOrigin == panel.frame.origin)
         #expect(prefs.orcaDockOffset == savedOffset)
     }

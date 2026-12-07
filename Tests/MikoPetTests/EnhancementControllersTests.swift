@@ -2,7 +2,7 @@ import Foundation
 import MikoPetCore
 import Testing
 
-@MainActor private final class KeyboardDriverSpy: KeyboardTapDriver {
+@MainActor final class KeyboardDriverSpy: KeyboardTapDriver {
     var granted = true
     var secure = false
     var canStart = true
@@ -37,7 +37,7 @@ import Testing
     func stopSecureInputWatch() { calls.append("unwatch"); tick = nil }
 }
 
-@MainActor private final class AXDriverSpy: OrcaAccessibilityDriver {
+@MainActor final class AXDriverSpy: OrcaAccessibilityDriver {
     var granted = true
     var supportsObserver = true
     var time: TimeInterval = 0
@@ -114,7 +114,7 @@ import Testing
         let key = KeyboardDriverSpy(), ax = AXDriverSpy()
         let keyboard = keyboard(key), tracker = accessibility(ax)
         var k = keyboardContext, a = axContext
-        k.isPanelVisible = PetPlacementSource.temporaryBesideSettings.allowsRuntimeActivity
+        k.isPanelVisible = false
         k.isOrcaFrontmost = false
         a.isOrcaFrontmost = false
         key.frontPID = 7
@@ -238,7 +238,7 @@ import Testing
         driver.onTap?()
         #expect(beats == 0)
         driver.frontPID = 42
-        for field in [\KeyboardSyncContext.isManuallyHidden, \.isPreviewOverrideActive, \.isScreenLocked, \.isSystemAsleep,
+        for field in [\KeyboardSyncContext.isManuallyHidden, \.isScreenLocked, \.isSystemAsleep,
                       \.isPanelVisible, \.isOrcaFrontmost] {
             let oldTap = driver.onTap
             c[keyPath: field].toggle()

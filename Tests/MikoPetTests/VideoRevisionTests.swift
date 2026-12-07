@@ -21,7 +21,7 @@ import Testing
                     let frame = sample.pixels
                     try #require(frame.width == 128 && frame.height == 128)
                     #expect(frame.bytes[3] == 0)
-                    #expect(frame.bytes[(64 * frame.width + 64) * 4 + 3] == 255)
+                    #expect(frame.bytes[(43 * frame.width + 54) * 4 + 3] == 255)
                     count += 1
                 }
                 #expect(count == 3)
@@ -84,7 +84,7 @@ struct VideoRevisionTests {
         if useClipOverride { manifest.playbackRates = .init(clips: ["idle-a.mov": 1.8]) }
         let lively = useClipOverride ? 1.8 : 1.15
         let brisk = useClipOverride ? 2.12 : 1.3
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         #expect(scene.prefs.videoPlaybackTempo == .lively)
         scene.app.installVideo(root, manifest: manifest, persist: false)
@@ -102,17 +102,7 @@ struct VideoRevisionTests {
         try await eventually("Lively rate survives two loop boundaries") { view.loopCount >= 2 && callbacks.count >= 2 }
         #expect(player.rate == Float(lively) && callbacks.last == view.activeCommand)
 
-        for language in [AppLanguage.zhHans, .en] {
-            scene.prefs.language = language
-            let menu = NSMenu()
-            scene.app.menuNeedsUpdate(menu)
-            let chinese = language == .zhHans
-            let speed = try #require(menu.item(withTitle: chinese ? "动作速度" : "Playback speed")?.submenu)
-            #expect(speed.items.map(\.title) == (chinese ? ["原速 (1.0×)", "灵动（推荐）", "轻快"] : ["Original (1.0×)", "Lively (Recommended)", "Brisk"]))
-            #expect(speed.items.map { $0.representedObject as? String } == VideoPlaybackTempo.allCases.map(\.rawValue))
-            #expect(speed.items.map(\.state) == [.off, .on, .off])
-            if !chinese { speed.performActionForItem(at: 2) }
-        }
+        scene.app.performSettingsCommand(.tempo(.brisk))
         #expect(PetPreferences(defaults: scene.defaults).videoPlaybackTempo == .brisk)
         #expect(layers(view).last === layer && layer.player === player && player.rate == Float(brisk) && player.defaultRate == Float(brisk))
         let loops = view.loopCount
@@ -132,7 +122,7 @@ struct VideoRevisionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         var manifest = try await pack(in: root)
         manifest.slots.loops["idle"] = ["idle-a.mov"]
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         scene.prefs.videoPlaybackTempo = .brisk
         scene.app.installVideo(root, manifest: manifest, persist: false)
@@ -161,7 +151,7 @@ struct VideoRevisionTests {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let manifest = try await pack(in: root, frames: 60)
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: manifest, persist: false)
         let view = try #require(scene.view.video)
@@ -220,7 +210,7 @@ struct VideoRevisionTests {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let manifest = try await pack(in: root, frames: 36)
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: manifest, persist: false)
         let view = try #require(scene.view.video)
@@ -279,7 +269,7 @@ struct VideoRevisionTests {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let manifest = try await pack(in: root)
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: manifest, persist: false)
         let view = try #require(scene.view.video)
@@ -288,7 +278,7 @@ struct VideoRevisionTests {
         func move() {
             origin.x += delta.dx
             origin.y += delta.dy
-            scene.view.onDragMoved?(origin, delta.dx, origin.x + 30)
+            scene.view.onDragMoved?(origin, origin.x + 30)
         }
         scene.view.onDragBegan?(delta.dx, .init(x: 0.5, y: 0.5), origin.x + 30)
         move()
@@ -297,7 +287,7 @@ struct VideoRevisionTests {
         let count = view.loopCount
         scene.app.setVideoPlaybackTempo(.brisk)
         #expect(player.defaultRate == 1.5)
-        #expect(player.rate == 0 && !view.isPlaybackActive && scene.app.frameTimer == nil)
+        #expect(player.rate == 0 && !view.isPlaybackActive)
         try await Task.sleep(for: .milliseconds(1200))
         #expect(view.loopCount == count && player.rate == 0)
         print("Settled drag (\(delta.dx),\(delta.dy)): player rate=\(player.rate), additional loops=\(view.loopCount - count)")
@@ -310,26 +300,31 @@ struct VideoRevisionTests {
     }
 
     @Test(arguments: [true, false])
-    func classicVideoRoundTripKeepsSessionPack(_ hasStoredPack: Bool) async throws {
+    func temporaryPackImportAndRestorePreserveExternalFiles(_ hasStoredPack: Bool) async throws {
         let b = try temporaryDirectory(), a = try temporaryDirectory()
         defer { for root in [a,b] { try? FileManager.default.removeItem(at: root) } }
-        let manifest = try await pack(in: b)
+        _ = try await pack(in: b)
         if hasStoredPack { _ = try await pack(in: a) }
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         scene.prefs.videoPackPath = hasStoredPack ? a.path : nil
         scene.app.launchVideoPack = b
-        scene.app.installVideo(b, manifest: manifest, persist: false)
+        scene.app.resolveVideo()
         func actual() -> URL? {
             guard let view = scene.view.video, view.isPlaybackActive, let layer = layers(view).last else { return nil }
             return clip(layer)?.deletingLastPathComponent().standardizedFileURL
         }
         try await eventually("Temporary launch pack loaded") { actual() == b.standardizedFileURL }
-        scene.app.useClassicRenderer()
-        #expect(scene.view.video == nil && scene.prefs.rendererBackend == .sprite2D)
-        _ = scene.app.perform(NSSelectorFromString("useVideoRenderer"))
-        try await eventually("Menu restores launch pack") { actual() == b.standardizedFileURL }
-        #expect(scene.prefs.videoPackPath == (hasStoredPack ? a.path : nil) && scene.prefs.rendererBackend == .videoAlpha)
+        #expect(scene.app.installedPack?.source == .cliOverride)
+        let input = a.appendingPathComponent("cheer.mov")
+        try await MikoVideoFixture.write(input, key: .alpha, side: 128, frames: 3)
+        scene.app.importVideo(input)
+        try await eventually("Temporary session receives the new clip") { scene.app.installedPack?.manifest.paths.contains("clips/cheer.mov") == true }
+        #expect(scene.prefs.videoPackPath == (hasStoredPack ? a.path : nil))
+        scene.app.performSettingsCommand(.restorePack)
+        try await waitForVideo { scene.app.installedPack?.source == .devAssets }
+        #expect(scene.app.installedPack?.source == .devAssets && scene.prefs.videoPackPath == nil && scene.app.launchVideoPack == nil)
+        #expect(FileManager.default.fileExists(atPath: b.appendingPathComponent("clips/cheer.mov").path))
     }
 
     @Test func softwareHEVCPreservesAlpha() async throws {
@@ -483,7 +478,7 @@ extension VideoRevisionTests {
         let error = expected.mae(to: actual)
         #expect(error < 2)
 
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: manifest, persist: false)
         let view = try #require(scene.view.video)
@@ -549,7 +544,7 @@ extension VideoRevisionTests {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let manifest = try await pack(in: root, frames: 8)
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         scene.prefs.showsSpeechBubble = true
         scene.app.installVideo(root, manifest: manifest, persist: false)
@@ -564,7 +559,7 @@ extension VideoRevisionTests {
         try await eventually("Loop boundary committed the prepared player") { prepared.opacity == 1 }
         #expect(old.superlayer == nil && prepared.animation(forKey: "transition") == nil)
         #expect(view.activeCommand?.crossfadeMs == 0 && bubble.string as? String == initial)
-        #expect(scene.app.frameTimer == nil && scene.app.videoDebounceTimer == nil)
+        #expect(scene.app.videoDebounceTimer == nil)
         try await eventually("Bubble disappears while loops continue") { bubble.animation(forKey: "speech") == nil }
         #expect(bubble.opacity == 0 && view.isPlaybackActive)
     }
@@ -575,7 +570,7 @@ extension VideoRevisionTests {
         var manifest = try await pack(in: root)
         manifest.slots.loops["idle"] = ["idle-a.mov"]
         manifest.slots.oneShots["pokeBody"] = ["wave.mov"]
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: manifest, persist: false)
         let view = try #require(scene.view.video)
@@ -608,39 +603,17 @@ extension VideoRevisionTests {
         #expect(canvas.anchorPoint == CGPoint(x: 0.5, y: 0.5) && canvas.affineTransform() == .identity)
         let point = CGPoint(x: 206, y: 300)
         scene.app.handleDragEnded(finalOrigin: point, precomputedDockResolution: (.notRunning, scene.screens, .notRunning))
-        #expect(scene.panel.frame.origin == point && scene.app.strollTimer == nil)
+        #expect(scene.panel.frame.origin == point)
         #expect(canvas.animation(forKey: "landing")?.duration == 0.28)
         scene.app.performSettingsCommand(.showMiko(false))
         #expect(canvas.animationKeys() == nil && bubble.animationKeys() == nil && !view.isPlaybackActive)
-    }
-
-    @Test func videoSuppressesAnAlreadyScheduledStroll() async throws {
-        let root = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let manifest = try await pack(in: root)
-        var walking: IdleCompanionEngine?
-        for seed in UInt64(0)..<200 {
-            var engine = IdleCompanionEngine(activityGapRange: 1...1, seed: seed)
-            engine.advance(now: -2, displayMode: .alwaysOnDesktop)
-            if engine.advance(now: 0, displayMode: .alwaysOnDesktop)?.isHorizontalMove == true { walking = engine; break }
-        }
-        let scene = try M10Desktop(engine: #require(walking))
-        defer { scene.close() }
-        scene.app.syncIdleCompanion(advanceNow: true)
-        for _ in 0..<16 where scene.app.strollTimer == nil { scene.app.frameTimer?.fire() }
-        #expect(scene.app.strollTimer != nil)
-        let initial = scene.panel.frame.origin
-        scene.app.installVideo(root, manifest: manifest, persist: false)
-        scene.app.syncIdleCompanion(advanceNow: true)
-        try await Task.sleep(for: .milliseconds(160))
-        #expect(scene.app.strollTimer == nil && scene.app.frameTimer == nil && scene.panel.frame.origin == initial)
     }
 
     @Test func appCancelsPendingTypingExitOnTapDragAndHide() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let manifest = try await pack(in: root)
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: manifest, persist: false)
         let view = try #require(scene.view.video)
@@ -670,7 +643,7 @@ extension VideoRevisionTests {
         var m = try await pack(in: root, frames: 9)
         m.slots.loops["idle"] = ["idle-a.mov"]
         m.slots.relays["sleeping"] = [.init(start: "wave.mov", loop: "work.mov", end: "drag.mov")]
-        let scene = try M10Desktop(engine: IdleCompanionEngine(sleepAfterIdle: 5, seed: 1))
+        let scene = try VideoTestDesktop(engine: IdleCompanionEngine(sleepAfterIdle: 5, seed: 1))
         defer { scene.close() }
         scene.app.installVideo(root, manifest: m, persist: false)
         let view = try #require(scene.view.video)
@@ -697,16 +670,18 @@ extension VideoRevisionTests {
         for name in ["drinking-tea.mov","sneak-snack.mov","idle-ear-play.mov"] {
             try FileManager.default.linkItem(at: root.appendingPathComponent("idle-a.mov"), to: root.appendingPathComponent(name))
         }
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: m, persist: false)
         let view = try #require(scene.view.video)
-        for (state, path) in [(PetStateName.drinking, "drinking-tea.mov"), (.sneakSnack, "sneak-snack.mov"), (.peeking, "idle-ear-play.mov")] {
-            scene.app.performSettingsCommand(.preview(state))
-            try await eventually("Mapped activity displays its requested clip") { view.activeCommand?.clipPath == path }
+        let settings = try #require(scene.app.settingsController(on: nil))
+        let items = VideoPreviewCatalog(slots: m.slots).items
+        for path in ["drinking-tea.mov","sneak-snack.mov","idle-ear-play.mov"] {
+            settings.model.send(.preview(try #require(items.first { $0.path == path })))
+            let preview = try #require(settings.preview)
+            try await eventually("Selected variant displayed") { preview.video.activeCommand?.clipPath == path }
+            #expect(scene.view.video === view && scene.app.currentAnimation == .idle)
         }
-        scene.app.performSettingsCommand(.preview(.stretching))
-        try await eventually("Stretch is a single ear-play clip") { view.activeCommand?.clipPath == "idle-ear-play.mov" && view.activeCommand?.shouldLoop == false }
-        try await eventually("Stretch completion returns to an idle loop") { view.activeCommand?.reason == .idle && view.activeCommand?.shouldLoop == true }
+        settings.closePreview()
     }
 }

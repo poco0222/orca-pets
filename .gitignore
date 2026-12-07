@@ -3,7 +3,6 @@
 .swiftpm/
 dist/
 /build/
-/Art/Export/node_modules/
 DerivedData/
 *.dSYM/
 *.dSYM

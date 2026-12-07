@@ -4,7 +4,6 @@ public struct OrcaPollContext: Equatable, Sendable {
     public var displayMode: DisplayMode
     public var isManuallyPaused: Bool
     public var isManuallyHidden: Bool
-    public var isPreviewOverrideActive: Bool
     public var isScreenLocked: Bool
     public var isSystemAsleep: Bool
     public var isOrcaRunning: Bool
@@ -15,13 +14,12 @@ public struct OrcaPollContext: Equatable, Sendable {
 
     public init(
         displayMode: DisplayMode, isManuallyPaused: Bool, isManuallyHidden: Bool,
-        isPreviewOverrideActive: Bool, isScreenLocked: Bool, isSystemAsleep: Bool,
+        isScreenLocked: Bool, isSystemAsleep: Bool,
         isOrcaRunning: Bool, isOrcaFrontmost: Bool, isOrcaHidden: Bool, isPanelVisible: Bool, orcaPID: Int32?
     ) {
         self.displayMode = displayMode
         self.isManuallyPaused = isManuallyPaused
         self.isManuallyHidden = isManuallyHidden
-        self.isPreviewOverrideActive = isPreviewOverrideActive
         self.isScreenLocked = isScreenLocked
         self.isSystemAsleep = isSystemAsleep
         self.isOrcaRunning = isOrcaRunning
@@ -38,7 +36,7 @@ public enum OrcaPollPolicy {
     public static let maxBackoffInterval: TimeInterval = 60.0
 
     public static func nextInterval(for context: OrcaPollContext, consecutiveFailures: Int) -> TimeInterval? {
-        guard !context.isManuallyPaused, !context.isManuallyHidden, !context.isPreviewOverrideActive,
+        guard !context.isManuallyPaused, !context.isManuallyHidden,
               !context.isScreenLocked, !context.isSystemAsleep, context.isOrcaRunning, context.isPanelVisible,
               context.displayMode != .dockToOrca || (context.isOrcaFrontmost && !context.isOrcaHidden)
         else { return nil }

@@ -4,7 +4,8 @@ import MikoPetCore
 import MikoVideo
 
 enum VideoCommands {
-    static let offline = ["--ingest-video", "--ingest-batch", "--verify-video-pack", "--render-video-preview"]
+    static let usage = "Usage: MikoPet [--video-pack <directory>] | --verify-video-pack <pack> | --package-video-pack <source> <destination> | --render-video-preview <pack> <png> | --ingest-video <source> <movie> [options] | --ingest-batch <directory> <pack> [options]"
+    static let offline = ["--ingest-video", "--ingest-batch", "--verify-video-pack", "--render-video-preview", "--package-video-pack"]
 
     static func run(_ args: [String]) async throws {
         guard let command = args.first, offline.contains(command) else { throw VideoError("Unknown video command") }
@@ -50,6 +51,9 @@ enum VideoCommands {
                 print(String(decoding: json, as: UTF8.self))
                 throw VideoError("Video pack verification failed")
             }
+        case "--package-video-pack":
+            try await VideoPackLibrary.package(input, to: output!)
+            return
         default:
             try await VideoPackLibrary.renderPreview(input, to: output!)
             print(output!.path)
@@ -70,7 +74,7 @@ struct VideoActivityRequest: Equatable {
         self.animation = animation
         self.isTypingDriven = isTypingDriven
         switch animation {
-        case .idle, .landing, .sitting, .runningRight, .runningLeft, .tiptoeLeft, .tiptoeRight, .edgePeekLeft, .edgePeekRight: slot = .idle
+        case .idle, .sitting: slot = .idle
         case .running, .workIntense: slot = .working
         case .waiting: slot = .waiting
         case .review: slot = .review
@@ -80,7 +84,7 @@ struct VideoActivityRequest: Equatable {
         case .pouting: slot = .pouting
         case .dragged: slot = .dragged
         case .jumping, .cheerJump: slot = .cheer
-        case .waving, .notice: slot = click
+        case .waving: slot = click
         case .drinking: slot = .idleVignette; preferredClipHint = "drinking-tea"
         case .sneakSnack: slot = .idleVignette; preferredClipHint = "sneak-snack"
         case .peeking, .listening, .tailGrooming, .stretching:

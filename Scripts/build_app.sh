@@ -85,7 +85,9 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 
-"${BIN_PATH}" --package-assets "${ASSETS_DIR}" "${RESOURCES_DIR}"
+"${BIN_PATH}" --package-video-pack "${ASSETS_DIR}/VideoPack" "${STAGING_DIR}/VideoPack"
+"${BIN_PATH}" --verify-video-pack "${STAGING_DIR}/VideoPack"
+mv "${STAGING_DIR}/VideoPack" "${RESOURCES_DIR}/VideoPack"
 
 cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

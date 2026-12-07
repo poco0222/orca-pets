@@ -100,6 +100,7 @@ public struct VideoPackManifest: Codable, Sendable {
     public var canvasWidth = 512, canvasHeight = 512
     public var footBaselineY = 0.90, standingHeightRatio = 0.74
     public var referenceAnchor: VideoReferenceAnchor?
+    public var drinkingFirstSipSeconds: Double?
     public var playbackRates: VideoPlaybackRates?
     public var hitZones = VideoHitZones()
     public var slots = VideoSlots()
@@ -114,9 +115,19 @@ public struct VideoPackManifest: Codable, Sendable {
         footBaselineY = try c.decodeIfPresent(Double.self, forKey: .footBaselineY) ?? 0.9
         standingHeightRatio = try c.decodeIfPresent(Double.self, forKey: .standingHeightRatio) ?? 0.74
         referenceAnchor = try c.decodeIfPresent(VideoReferenceAnchor.self, forKey: .referenceAnchor)
+        drinkingFirstSipSeconds = try c.decodeIfPresent(Double.self, forKey: .drinkingFirstSipSeconds)
         playbackRates = try c.decodeIfPresent(VideoPlaybackRates.self, forKey: .playbackRates)
         hitZones = try c.decodeIfPresent(VideoHitZones.self, forKey: .hitZones) ?? .init()
         slots = try c.decode(VideoSlots.self, forKey: .slots)
+    }
+
+    public var drinkingClip: String? {
+        slots.oneShots["idleVignette"]?.first { URL(fileURLWithPath: $0).lastPathComponent.lowercased() == "drinking-tea.mov" }
+    }
+
+    public func isBeforeFirstSip(clip: String, seconds: Double) -> Bool {
+        guard clip == drinkingClip, let marker = drinkingFirstSipSeconds else { return false }
+        return seconds >= 0 && seconds < marker
     }
 
     public var paths: [String] {
@@ -126,6 +137,9 @@ public struct VideoPackManifest: Codable, Sendable {
     }
 
     public func validate() throws {
+        if let marker = drinkingFirstSipSeconds {
+            guard marker.isFinite, marker > 0, drinkingClip != nil else { throw VideoError("Invalid first sip marker") }
+        }
         try referenceAnchor?.validate()
         try playbackRates?.validate(validPaths: Set(paths))
         guard version == 1, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -155,7 +169,8 @@ public struct VideoPackManifest: Codable, Sendable {
     public static func load(in root: URL) throws -> Self {
         let base = root.standardizedFileURL.resolvingSymlinksInPath()
         let url = base.appendingPathComponent("manifest.json").resolvingSymlinksInPath()
-        guard url.path.hasPrefix(base.path + "/") else { throw VideoError("Manifest escapes video pack") }
+        guard url.path.hasPrefix(base.path + "/"),
+              (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { throw VideoError("Manifest escapes video pack") }
         let manifest = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
         try manifest.validate()
         for path in manifest.paths {

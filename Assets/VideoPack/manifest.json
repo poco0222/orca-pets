@@ -1,0 +1,111 @@
+{
+  "canvasHeight" : 512,
+  "canvasWidth" : 512,
+  "drinkingFirstSipSeconds" : 3.1666666666666665,
+  "footBaselineY" : 0.9,
+  "hitZones" : {
+    "body" : {
+      "radiusX" : 0.22,
+      "radiusY" : 0.26,
+      "x" : 0.47,
+      "y" : 0.68
+    },
+    "head" : {
+      "radiusX" : 0.28,
+      "radiusY" : 0.24,
+      "x" : 0.49,
+      "y" : 0.33
+    },
+    "tail" : {
+      "radiusX" : 0.2,
+      "radiusY" : 0.21,
+      "x" : 0.72,
+      "y" : 0.68
+    }
+  },
+  "name" : "miko-flow-pack",
+  "referenceAnchor" : {
+    "centerX" : 0.5041743813222543,
+    "footY" : 0.8486111111111111,
+    "sourceClip" : "idle-breathe.mp4",
+    "sourceHeight" : 720,
+    "sourceWidth" : 1280,
+    "subjectHeight" : 0.6486111111111111
+  },
+  "slots" : {
+    "loops" : {
+      "dragged" : [
+        "clips/dragged.mov"
+      ],
+      "idle" : [
+        "clips/idle-breathe.mov",
+        "clips/idle-ear-play.mov"
+      ]
+    },
+    "oneShots" : {
+      "cheer" : [
+        "clips/cheer.mov"
+      ],
+      "clickWave" : [
+        "clips/click-wave.mov"
+      ],
+      "idleVignette" : [
+        "clips/drinking-tea.mov",
+        "clips/sneak-snack.mov"
+      ],
+      "pokeBody" : [
+        "clips/poke-body.mov"
+      ],
+      "touchTail" : [
+        "clips/touch-tail.mov"
+      ]
+    },
+    "relays" : {
+      "failed" : [
+        {
+          "loop" : "clips/failed-rain.mov"
+        }
+      ],
+      "petted" : [
+        {
+          "end" : "clips/pet-end.mov",
+          "loop" : "clips/pet-loop.mov",
+          "start" : "clips/pet-start.mov"
+        }
+      ],
+      "pouting" : [
+        {
+          "end" : "clips/pouting-end.mov",
+          "loop" : "clips/pouting-loop.mov",
+          "start" : "clips/pouting-start.mov"
+        }
+      ],
+      "review" : [
+        {
+          "loop" : "clips/review-cheer.mov"
+        }
+      ],
+      "sleeping" : [
+        {
+          "end" : "clips/sleep-end.mov",
+          "loop" : "clips/sleep-loop.mov",
+          "start" : "clips/sleep-start.mov"
+        }
+      ],
+      "waiting" : [
+        {
+          "loop" : "clips/waiting.mov"
+        }
+      ],
+      "working" : [
+        {
+          "end" : "clips/work-end.mov",
+          "loop" : "clips/work-loop.mov",
+          "start" : "clips/work-start.mov"
+        }
+      ]
+    }
+  },
+  "standingHeightRatio" : 0.74,
+  "version" : 1
+}

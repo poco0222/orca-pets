@@ -32,11 +32,6 @@ struct IdleCompanionEngineTests {
         let afterSecond = engine.advance(now: 54.5, displayMode: .alwaysOnDesktop)
         #expect(afterSecond == nil)
 
-        // This seed draws a stroll third. Direction is sampled separately.
-        let third = engine.advance(now: 74.5, displayMode: .alwaysOnDesktop)
-        #expect(third?.animation == .runningLeft || third?.animation == .runningRight)
-        let afterThird = engine.advance(now: 77.7, displayMode: .alwaysOnDesktop)
-        #expect(afterThird == nil)
 
         // Reaching 120s without user or Orca activity enters sleeping with no further timer wakeups.
         let asleep = engine.advance(now: 120, displayMode: .alwaysOnDesktop)
@@ -47,35 +42,6 @@ struct IdleCompanionEngineTests {
         engine.noteUserOrAgentActivity(now: 150)
         #expect(engine.currentActivity == nil)
         #expect(engine.nextDeadline(now: 150) == 170)
-    }
-
-    @Test("Dock to Orca never starts a desktop stroll and cancels an in-flight stroll immediately")
-    func dockModeNeverStrolls() {
-        var engine = IdleCompanionEngine(sleepAfterIdle: 500, activityGapRange: 10...10)
-        _ = engine.advance(now: 0, displayMode: .dockToOrca)
-
-        var t: TimeInterval = 10
-        for _ in 0..<8 {
-            let act = engine.advance(now: t, displayMode: .dockToOrca)
-            if case .strolling = act {
-                Issue.record("Dock to Orca must never schedule strolling")
-            }
-            if let act, act.isOneShot {
-                engine.noteOneShotActivityFinished(now: t + 2)
-                t += 12
-            } else if let end = engine.nextDeadline(now: t) {
-                _ = engine.advance(now: end, displayMode: .dockToOrca)
-                t = end + 10
-            }
-        }
-
-        // Switching to Dock to Orca mid-stroll immediately cancels stroll.
-        var desktop = IdleCompanionEngine(sleepAfterIdle: 500, activityGapRange: 10...10, seed: 4)
-        desktop.advance(now: 0, displayMode: .alwaysOnDesktop)
-        let startedStroll = desktop.advance(now: 10, displayMode: .alwaysOnDesktop)
-        #expect(startedStroll?.animation == .runningLeft || startedStroll?.animation == .runningRight)
-        let cancelledStroll = desktop.advance(now: 10.1, displayMode: .dockToOrca)
-        #expect(cancelledStroll == nil)
     }
 
     @Test("Sustained Orca running triggers a one-shot post-work stretch on return to idle")
@@ -95,8 +61,8 @@ struct IdleCompanionEngineTests {
         let s4 = engine.noteBaseStateChanged(from: .running, to: .idle, now: 25, context: night)
         #expect(s4 == .stretching)
         #expect(engine.recentActivityKinds == [.stretching])
-        let base = IdleCompanionEngine().candidateWeights(for: .alwaysOnDesktop)
-        #expect(engine.candidateWeights(for: .alwaysOnDesktop)[.stretching] == (base[.stretching] ?? 0) * 0.10)
+        let base = IdleCompanionEngine().candidateWeights()
+        #expect(engine.candidateWeights()[.stretching] == (base[.stretching] ?? 0) * 0.10)
         #expect(engine.nextDeadline(now: 25) == nil)
 
         engine.noteOneShotActivityFinished(now: 27)
@@ -145,7 +111,7 @@ struct IdleCompanionEngineTests {
         #expect(first.map(\.activity) != second.map(\.activity))
         #expect(first.map(\.gap) != second.map(\.gap))
         #expect(Set(first.map(\.gap)).count > 60)
-        #expect(Set(first.map { $0.activity.animation }).count == 9)
+        #expect(Set(first.map { $0.activity.animation }).count == 7)
     }
 
     @Test("Gaps use a triangular daylight distribution that lengthens at dusk and overnight")
@@ -173,22 +139,20 @@ struct IdleCompanionEngineTests {
     @Test("Phase weights and the last two activities affect the next draw in both display modes")
     func phaseWeightsAndCooldown() throws {
         var engine = IdleCompanionEngine(activityGapRange: 1...1, seed: 33)
-        let day = engine.candidateWeights(for: .alwaysOnDesktop)
-        let morning = engine.candidateWeights(for: .alwaysOnDesktop, context: .init(localHourOfDay: 8))
-        let evening = engine.candidateWeights(for: .alwaysOnDesktop, context: .init(localHourOfDay: 20))
-        let night = engine.candidateWeights(for: .alwaysOnDesktop, context: .init(localHourOfDay: 2))
+        let day = engine.candidateWeights()
+        let morning = engine.candidateWeights(context: .init(localHourOfDay: 8))
+        let evening = engine.candidateWeights(context: .init(localHourOfDay: 20))
+        let night = engine.candidateWeights(context: .init(localHourOfDay: 2))
         #expect(try #require(morning[.stretching]) > #require(day[.stretching]))
         #expect(try #require(evening[.drinking]) > #require(day[.drinking]))
         #expect(try #require(night[.sitting]) > #require(day[.sitting]))
-        #expect(try #require(night[.strolling]) < #require(day[.strolling]) / 4)
 
         var history: [IdleActivityKind] = []
         var seen: Set<PetStateName> = []
         var repeats = 0
         for i in 0..<256 {
             let mode: DisplayMode = i.isMultiple(of: 2) ? .alwaysOnDesktop : .dockToOrca
-            let weights = engine.candidateWeights(for: mode)
-            #expect((weights[.strolling] == nil) == (mode == .dockToOrca))
+            let weights = engine.candidateWeights()
             for (kind, value) in weights {
                 var expected = try #require(day[kind])
                 if history.count == 2 && history.first == kind { expected *= 0.35 }
@@ -203,8 +167,7 @@ struct IdleCompanionEngineTests {
             let kind = try #require(engine.recentActivityKinds.last)
             // Independently map the rendered state back to its cooldown category.
             let observedKind: IdleActivityKind?
-            if activity.isHorizontalMove { observedKind = .strolling }
-            else if activity == .tailGrooming { observedKind = .tailGrooming }
+            if activity == .tailGrooming { observedKind = .tailGrooming }
             else if activity == .sneakSnack { observedKind = .sneakSnack }
             else { observedKind = IdleActivityKind(rawValue: activity.animation.rawValue) }
             #expect(kind == observedKind)
@@ -220,13 +183,12 @@ struct IdleCompanionEngineTests {
             case .sitting: mode == .dockToOrca ? 9 : 8.5
             case .tailGrooming: 8
             case .sneakSnack: 7
-            case .strolling: 3.2
             default: nil
             }
             #expect(engine.nextDeadline(now: now) == duration.map { now + $0 })
         }
         #expect(repeats < 26)
-        #expect(seen.count == 9)
+        #expect(seen.count == 7)
     }
 
     @Test("Sleep thresholds are calculated at scheduling time, including across phase changes")
@@ -277,35 +239,6 @@ struct IdleCompanionEngineTests {
         #expect(hour.localHourOfDay == 8.5 && hour.phase == .morning)
     }
 
-    @Test("Desktop stroll clamps strictly within screen visible frame and turns around at edges")
-    func strollClampsAndReversesAtScreenEdges() {
-        let visible = CGRect(x: 0, y: 0, width: 1000, height: 800)
-        let size = CGSize(width: 128, height: 128)
-
-        let rightStep = IdleCompanionEngine.stepStrollOrigin(
-            currentOrigin: CGPoint(x: 850, y: 120),
-            size: size,
-            direction: .right,
-            deltaSeconds: 1.0,
-            speedPointsPerSecond: 30,
-            screenVisibleFrame: visible,
-            edgeInset: 16
-        )
-        #expect(rightStep.origin == CGPoint(x: 856, y: 120))
-        #expect(rightStep.direction == .left)
-
-        let leftStep = IdleCompanionEngine.stepStrollOrigin(
-            currentOrigin: CGPoint(x: 20, y: 120),
-            size: size,
-            direction: .left,
-            deltaSeconds: 1.0,
-            speedPointsPerSecond: 30,
-            screenVisibleFrame: visible,
-            edgeInset: 16
-        )
-        #expect(leftStep.origin == CGPoint(x: 16, y: 120))
-        #expect(leftStep.direction == .right)
-    }
 }
 
 extension IdleCompanionEngineTests {
@@ -322,12 +255,12 @@ extension IdleCompanionEngineTests {
         #expect(fixed.nextDeadline(now: 0, context: low) == 25)
         #expect(engine.effectiveSleepAfterIdle(for: low) == 90)
         #expect(copy.advance(now: 90, displayMode: .alwaysOnDesktop, context: low) == .sleeping)
-        let original = engine.candidateWeights(for: .alwaysOnDesktop, context: day)
-        let weights = engine.candidateWeights(for: .alwaysOnDesktop, context: low)
+        let original = engine.candidateWeights(context: day)
+        let weights = engine.candidateWeights(context: low)
         for kind in [IdleActivityKind.sitting, .drinking] {
             #expect(try #require(weights[kind]) > #require(original[kind]))
         }
-        for kind in [IdleActivityKind.peeking, .strolling] {
+        for kind in [IdleActivityKind.peeking, .sneakSnack] {
             #expect(try #require(weights[kind]) < #require(original[kind]))
         }
 
@@ -335,8 +268,8 @@ extension IdleCompanionEngineTests {
         tracker.update(isRunningSomewhere: true, now: 0)
         let short = IdleScheduleContext(localHourOfDay: 14, isSustainedAudioActive: tracker.isSustainedActive(now: 9.99))
         let sustained = IdleScheduleContext(localHourOfDay: 14, isSustainedAudioActive: tracker.isSustainedActive(now: 10))
-        #expect(engine.candidateWeights(for: .alwaysOnDesktop, context: short) == original)
-        #expect(engine.candidateWeights(for: .alwaysOnDesktop, context: sustained)[.listening] == 6.4)
+        #expect(engine.candidateWeights(context: short) == original)
+        #expect(engine.candidateWeights(context: sustained)[.listening] == 6.4)
         var cooldown = Set<Int>()
         for i in 0..<128 {
             let now = Double(i) * 100
@@ -347,26 +280,9 @@ extension IdleCompanionEngineTests {
             var expected = 6.4
             if history.count == 2 && history.first == .listening { expected *= 0.35; cooldown.insert(2) }
             if history.last == .listening { expected *= 0.10; cooldown.insert(1) }
-            #expect(engine.candidateWeights(for: .alwaysOnDesktop, context: sustained)[.listening] == expected)
+            #expect(engine.candidateWeights(context: sustained)[.listening] == expected)
         }
         #expect(cooldown == [1, 2])
     }
 
-    @Test func frontmostOrcaCancelsActiveDesktopStrollAndRestoresCandidatesAfterFocusLeaves() throws {
-        var engine = IdleCompanionEngine(activityGapRange: 1...1)
-        let foreground = IdleScheduleContext(localHourOfDay: 14, isOrcaFrontmost: true)
-        for i in 0..<64 {
-            let start = Double(i) * 20
-            engine.noteUserOrAgentActivity(now: start)
-            engine.advance(now: start + 1, displayMode: .alwaysOnDesktop)
-            if case .strolling = engine.currentActivity {
-                #expect(engine.advance(now: start + 1.01, displayMode: .alwaysOnDesktop, context: foreground) == nil)
-                #expect(engine.nextDeadline(now: start + 1.01) == (start + 1.01) + 1)
-                #expect(engine.candidateWeights(for: .alwaysOnDesktop, context: foreground)[.strolling] == nil)
-                #expect(engine.candidateWeights(for: .alwaysOnDesktop)[.strolling] != nil)
-                return
-            }
-        }
-        Issue.record("The seeded sequence should include a desktop stroll")
-    }
 }

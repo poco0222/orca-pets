@@ -1,5 +1,6 @@
 import SwiftUI
 import MikoPetCore
+import MikoVideoCore
 
 struct SettingsSnapshot: Equatable {
     let strings: AppStrings
@@ -7,13 +8,19 @@ struct SettingsSnapshot: Equatable {
     let mode: DisplayMode
     let size: PetSizePreset
     let manuallyHidden: Bool
-    let temporary: Bool
     let scope: AgentScope
     let syncPaused: Bool
     let syncStatus: OrcaSyncStatus
     let baseState: PetStateName
     let displayedState: PetStateName
-    let preview: PetStateName?
+    let catalog: VideoPreviewCatalog?
+    let preview: VideoPreviewItem?
+    let packName, packPath: String?
+    let packSource: VideoPackSource?
+    let packError: String?
+    let canRestore: Bool
+    let tempo: VideoPlaybackTempo
+    let bubbles: Bool
     let keyboardEnabled: Bool
     let keyboardStatus: KeyboardSyncStatus
     let keyboardPathHint: Bool
@@ -25,7 +32,7 @@ struct SettingsSnapshot: Equatable {
     let journal: CompanionJournalSnapshot
 
     var syncTitle: String {
-        strings.syncStatusTitle(syncStatus, isPreview: preview != nil, isPaused: syncPaused)
+        strings.syncStatusTitle(syncStatus, isPaused: syncPaused)
     }
 }
 
@@ -35,18 +42,16 @@ enum SettingsCommand {
     case requestKeyboard, keyboardSettings, checkKeyboard, retryKeyboard
     case requestAX, axSettings, checkAX
     case audioHint(Bool), clearGreetingHistory, recordJournal(Bool), clearJournal
-    case preview(PetStateName), endPreview
+    case preview(VideoPreviewItem), endPreview, choosePack, importClip, restorePack, tempo(VideoPlaybackTempo), bubbles(Bool)
 }
 
 @MainActor
 final class SettingsViewModel: ObservableObject {
     @Published private(set) var snapshot: SettingsSnapshot
-    let groups: [(group: PreviewGroup, states: [PetStateName])]
     let send: (SettingsCommand) -> Void
 
-    init(snapshot: SettingsSnapshot, manifest: AnimationManifest, send: @escaping (SettingsCommand) -> Void) {
+    init(snapshot: SettingsSnapshot, send: @escaping (SettingsCommand) -> Void) {
         self.snapshot = snapshot
-        groups = PreviewGroup.allCases.map { ($0, $0.states(in: manifest)) }.filter { !$0.1.isEmpty }
         self.send = send
     }
 
@@ -79,12 +84,12 @@ enum SettingsPage: CaseIterable {
 
 struct SettingsSidebar: View {
     @ObservedObject var model: SettingsViewModel
-    let thumbnail: CGImage?
+    let thumbnail: NSImage?
     let onSelect: (SettingsPage) -> Void
     // Use the State type explicitly to keep sidebar selection local across snapshot updates.
     private var selection = State<SettingsPage>(initialValue: .general)
 
-    init(model: SettingsViewModel, thumbnail: CGImage?, onSelect: @escaping (SettingsPage) -> Void) {
+    init(model: SettingsViewModel, thumbnail: NSImage?, onSelect: @escaping (SettingsPage) -> Void) {
         self.model = model
         self.thumbnail = thumbnail
         self.onSelect = onSelect
@@ -102,7 +107,7 @@ struct SettingsSidebar: View {
         )) {
             HStack(spacing: 8) {
                 if let thumbnail {
-                    Image(decorative: thumbnail, scale: 2)
+                    Image(nsImage: thumbnail)
                         .resizable().scaledToFit().frame(width: 36, height: 36)
                 }
                 VStack(alignment: .leading, spacing: 2) {
@@ -171,7 +176,25 @@ struct SettingsDetail: View {
                 Button(strings.resetPosition) { model.send(.resetPosition) }
             }
         } header: { Text(strings[.appearance]) } footer: {
-            Text(([strings[.modeHelp]] + (state.temporary ? [strings[.temporaryHelp], strings[.resetHelp]] : [])).joined(separator: "\n"))
+            Text(strings[.modeHelp])
+        }
+        Section(strings[.videoPack]) {
+            Picker(strings[.speed], selection: binding(state.tempo, SettingsCommand.tempo)) {
+                Text(strings[.original]).tag(VideoPlaybackTempo.original)
+                Text(strings[.lively]).tag(VideoPlaybackTempo.lively)
+                Text(strings[.brisk]).tag(VideoPlaybackTempo.brisk)
+            }
+            Toggle(strings[.bubbles], isOn: binding(state.bubbles, SettingsCommand.bubbles))
+            if let name = state.packName {
+                LabeledContent(name, value: strings[state.packSource == .cliOverride ? .sessionPack : state.packSource == .customExternal ? .external : .builtin])
+                if state.packSource == .customExternal || state.packSource == .cliOverride { Text(state.packPath ?? "").textSelection(.enabled) }
+            } else { Text(strings[.noPack]) }
+            if let error = state.packError { Text(error).font(.caption).textSelection(.enabled) }
+            HStack {
+                Button(strings[.choosePack]) { model.send(.choosePack) }
+                Button(strings[.importClip]) { model.send(.importClip) }
+                if state.canRestore { Button(strings[.restorePack]) { model.send(.restorePack) } }
+            }
         }
         Section(strings.languageMenuTitle) {
             Picker(strings[.language], selection: binding(state.language, SettingsCommand.language)) {
@@ -203,7 +226,7 @@ struct SettingsDetail: View {
     }
 
     private var syncColor: Color {
-        if state.preview != nil || state.syncPaused { return .secondary }
+        if state.syncPaused { return .secondary }
         switch state.syncStatus {
         case .live: return .green
         case .livePartial, .cliUnavailable, .reconnecting: return .orange
@@ -298,46 +321,32 @@ struct SettingsDetail: View {
 
     @ViewBuilder private var animations: some View {
         Section {
-            if state.manuallyHidden {
-                Text(strings[.hiddenHelp])
-                Button(strings.showMiko) { model.send(.showMiko(true)) }
-            } else if let preview = state.preview {
-                Text("\(strings[.previewing]) · \(strings.stateTitle(preview))")
+            if let items = state.catalog?.items, let first = items.first(where: { $0.slot == .idle }) ?? items.first {
+                Text(state.preview.map { strings[.previewing] + " · " + $0.name(chinese: strings.language == .zhHans) } ?? strings[.closed])
+                Button(strings[state.preview == nil ? .openPreview : .endPreview]) {
+                    model.send(state.preview == nil ? .preview(first) : .endPreview)
+                }
             } else {
-                Text("\(strings[.following]) · \(strings.stateTitle(state.baseState)) · \(state.syncTitle)")
+                Text(state.packError ?? strings[.noPack])
+                Button(strings[.choosePack]) { model.send(.choosePack) }
             }
-            if state.preview != nil {
-                Button(strings[.endPreview]) { model.send(.endPreview) }.buttonStyle(.borderedProminent)
-            }
-        } header: { Text(strings[.current]) } footer: {
-            if state.preview != nil { Text(strings[.previewHelp]) }
-            else if !state.manuallyHidden { Text(strings[.autoHelp]) }
-        }
-        ForEach(model.groups, id: \.group) { entry in
-            Section(strings[groupTitle(entry.group)]) {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 6) {
-                    ForEach(entry.states, id: \.self) { animation in
-                        let button = Button {
-                            model.send(.preview(animation))
-                        } label: {
-                            Text(strings.stateTitle(animation)).frame(maxWidth: .infinity)
-                        }
-                        if animation == state.preview {
-                            button.buttonStyle(.borderedProminent).accessibilityAddTraits(.isSelected)
-                        } else {
-                            button.buttonStyle(.bordered)
+        } header: { Text(strings[.current]) } footer: { Text(strings[.previewHelp]) }
+        ForEach(VideoPreviewGroup.allCases, id: \.self) { group in
+            let items = state.catalog?.items.filter { $0.group == group } ?? []
+            if !items.isEmpty {
+                Section(strings[group == .work ? .work : group == .interaction ? .interaction : .companion]) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 6) {
+                        ForEach(items) { item in
+                            let button = Button { model.send(.preview(item)) } label: {
+                                Text(item.name(chinese: strings.language == .zhHans)).frame(maxWidth: .infinity)
+                            }
+                            if item.id == state.preview?.id {
+                                button.buttonStyle(.borderedProminent).accessibilityAddTraits(.isSelected)
+                            } else { button.buttonStyle(.bordered) }
                         }
                     }
-                }.disabled(state.manuallyHidden)
+                }
             }
-        }
-    }
-
-    private func groupTitle(_ group: PreviewGroup) -> SettingsText {
-        switch group {
-        case .work: .work
-        case .interaction: .interaction
-        case .companion: .companion
         }
     }
 }

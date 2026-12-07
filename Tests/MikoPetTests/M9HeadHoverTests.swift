@@ -2,6 +2,8 @@ import AppKit
 @testable import MikoPet
 import MikoPetCore
 import Testing
+import MikoVideoCore
+import MikoVideo
 
 @MainActor
 private final class HoverTestWindow: NSWindow {
@@ -12,7 +14,7 @@ private final class HoverTestWindow: NSWindow {
 @MainActor
 struct M9HeadHoverTests {
     @Test(arguments: [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .mouseMoved])
-    func pressedPointerLeavingChinCancelsSoothing(exitVia: NSEvent.EventType) throws {
+    func pressedPointerLeavingChinCancelsSoothing(exitVia: NSEvent.EventType) async throws {
         _ = NSApplication.shared
         let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
         let window = HoverTestWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
@@ -22,11 +24,14 @@ struct M9HeadHoverTests {
             guard let window else { return .zero }
             return window.convertPoint(toScreen: window.cursor)
         }
-        let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
-        view.update(frameImage: context.makeImage(), state: .pouting, badge: nil)
+        let video = VideoPetView(frame: rect)
+        view.installVideo(video)
+        defer { video.unload() }
+        let manifest = try VideoPackManifest.load(in: VideoTestDesktop.packRoot)
+        var director = VideoDirectorEngine(manifest: manifest, seed: 0)
+        video.setVisible(true)
+        let initial = director.request(.idle)
+        video.play(try #require(initial), root: VideoTestDesktop.packRoot)
         var now = 0.0
         var pout = GrumpinessEngine()
         for _ in 0..<2 { pout.noteInterruption(preFirstSip: true, dragging: false, eligible: true, now: now) }
@@ -41,8 +46,11 @@ struct M9HeadHoverTests {
             try #require(NSEvent.mouseEvent(with: type, location: window.cursor, modifierFlags: [], timestamp: now,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         }
-        // The fallback chin is at y = 48 in this unflipped 100-point view.
-        let inside = CGPoint(x: 48, y: 49), outside = CGPoint(x: 48, y: 47)
+        try await waitForVideo { video.zone(at: CGPoint(x: 48, y: 60)) == .head }
+        let y = try #require((1..<99).first {
+            video.zone(at: CGPoint(x: 48, y: $0)) == .head && video.zone(at: CGPoint(x: 48, y: $0 - 1)) == .body
+        })
+        let inside = CGPoint(x: 48, y: y), outside = CGPoint(x: 48, y: y - 1)
         window.cursor = inside
         view.refreshHeadHover()
         #expect(enters == 1 && pout.nextDeadline == 2)

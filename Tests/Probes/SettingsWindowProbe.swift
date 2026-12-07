@@ -1,18 +1,24 @@
 import AppKit
 import MikoPetCore
 import SwiftUI
+import MikoVideoCore
+@testable import MikoVideo
 
-// Standalone AppKit probe. Compile with SettingsView.swift, SettingsWindowController.swift and MikoPetCore.
+// Standalone native-window probe. Pass a verified video pack directory.
 @main @MainActor
 struct SettingsWindowProbe {
     static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
-        let manifest = try AssetResolver.loadAssets(in: URL(fileURLWithPath: CommandLine.arguments[1])).manifest
-        var ends = 0
-        let model = SettingsViewModel(snapshot: snapshot(preview: nil), manifest: manifest) { command in
-            if case .endPreview = command { ends += 1 }
+        let root = URL(fileURLWithPath: CommandLine.arguments[1])
+        let manifest = try VideoPackManifest.load(in: root)
+        let pack = ResolvedVideoPack(root: root, source: .bundled, manifest: manifest)
+        let items = VideoPreviewCatalog(slots: manifest.slots)
+        let item = items.items.first { $0.slot == .idle }!
+        func settings() -> SettingsWindowController {
+            let model = SettingsViewModel(snapshot: snapshot(catalog: items)) { _ in }
+            return SettingsWindowController(model: model, screen: NSScreen.main, previousFrame: nil)
         }
-        let controller = SettingsWindowController(model: model, thumbnail: nil, screen: NSScreen.main, previousFrame: nil)
+        let controller = settings()
         guard let window = controller.window, let split = window.contentViewController as? NSSplitViewController else {
             fatalError("Missing settings window")
         }
@@ -26,27 +32,20 @@ struct SettingsWindowProbe {
             fatalError("Missing sidebar list or detail scroller")
         }
         let responders: [NSResponder] = [window, list, detail, scroller]
-        var failures = 0
+        func key(_ window: NSWindow, close: Bool) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: close ? .command : [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: close ? "w" : "\u{1b}", charactersIgnoringModifiers: close ? "w" : "\u{1b}", isARepeat: false,
+                keyCode: close ? 13 : 53)!
+            if !window.performKeyEquivalent(with: event) { window.sendEvent(event) }
+        }
+        let sidebarHost = split.splitViewItems[0].viewController as! NSHostingController<SettingsSidebar>
+        precondition(sidebarHost.rootView.thumbnail != nil)
         for responder in responders {
-            for preview: PetStateName? in [.running, nil] {
-                model.update(snapshot(preview: preview))
-                window.contentView?.layoutSubtreeIfNeeded()
-                guard window.makeFirstResponder(responder), window.firstResponder === responder else {
-                    fatalError("Could not set actual first responder to \(type(of: responder))")
-                }
-                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                                             timestamp: ProcessInfo.processInfo.systemUptime,
-                                             windowNumber: window.windowNumber, context: nil,
-                                             characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
-                                             isARepeat: false, keyCode: 53)!
-                let before = ends
-                window.sendEvent(event)
-                let delivered = ends - before
-                print("\(type(of: responder)) preview=\(preview != nil) endPreview=\(delivered) closed=\(closed)")
-                if delivered != (preview == nil ? 0 : 1) || closed || window.contentViewController !== split {
-                    failures += 1
-                }
-            }
+            precondition(window.makeFirstResponder(responder) && window.firstResponder === responder)
+            key(window, close: false)
+            precondition(!closed && window.contentViewController === split)
+            print("Settings Escape: \(type(of: responder)) preserved")
         }
         guard let toolbar = window.toolbar, toolbar.items.map(\.itemIdentifier) == [.sidebarTrackingSeparator],
               let separator = toolbar.items.first as? NSTrackingSeparatorToolbarItem,
@@ -66,7 +65,7 @@ struct SettingsWindowProbe {
             let row = index + 1
             table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             for language in [ResolvedLanguage.zhHans, .en] {
-                let state = snapshot(preview: nil, language: language)
+                let state = snapshot(catalog: items, language: language)
                 controller.update(state)
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
                 precondition(host.rootView.page == page && table.selectedRow == row)
@@ -74,8 +73,44 @@ struct SettingsWindowProbe {
                 print("row=\(row) language=\(language.rawValue) title=\(window.title)")
             }
         }
+        for close in [false, true] {
+            controller.showPreview(item, pack: pack, suspended: false)
+            let preview = controller.preview!, stage = preview.window!
+            precondition((window.screen ?? NSScreen.main)!.visibleFrame.contains(stage.frame))
+            for backdrop in PreviewBackdrop.allCases {
+                preview.setBackdrop(backdrop)
+                precondition(stage.isOpaque == (backdrop != .transparent))
+                precondition(stage.backgroundColor!.alphaComponent == (backdrop == .transparent ? 0 : 1))
+                if backdrop != .transparent {
+                    let white = stage.backgroundColor!.usingColorSpace(.deviceRGB)!.redComponent
+                    precondition(backdrop == .light ? white > 0.9 : white < 0.2)
+                }
+            }
+            let deadline = Date(timeIntervalSinceNow: 5)
+            while !preview.video.isPlaybackActive && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+            precondition(preview.video.isPlaybackActive)
+            key(stage, close: close)
+            precondition(controller.preview == nil && preview.video.slotCount == 0 && !closed)
+            print("Preview \(close ? "Command-W" : "Escape"): closed, slots=0; settings preserved; backgrounds and placement passed")
+        }
+        for index in 0..<4 {
+            let next = settings(), w = next.window!
+            w.contentView?.layoutSubtreeIfNeeded()
+            let split = w.contentViewController as! NSSplitViewController
+            let side = split.splitViewItems[0].viewController.view, detail = split.splitViewItems[1].viewController.view
+            let targets: [NSResponder] = [w, descendant(in: side, matching: { $0 is NSTableView })!,
+                                          detail, descendant(in: detail, matching: { $0 is NSScroller })!]
+            next.showPreview(item, pack: pack, suspended: false)
+            let video = next.preview!.video
+            var didClose = false
+            next.onClose = { _ in didClose = true }
+            precondition(w.makeFirstResponder(targets[index]) && w.firstResponder === targets[index])
+            key(w, close: true)
+            precondition(didClose && next.preview == nil && video.slotCount == 0)
+            print("Settings Command-W: \(type(of: targets[index])) closed both windows, slots=0")
+        }
         window.close()
-        guard failures == 0 && closed else { exit(1) }
+        precondition(closed)
     }
 
     private static func descendant(in view: NSView, matching: (NSView) -> Bool) -> NSView? {
@@ -86,10 +121,11 @@ struct SettingsWindowProbe {
         return nil
     }
 
-    private static func snapshot(preview: PetStateName?, language: ResolvedLanguage = .en) -> SettingsSnapshot {
+    private static func snapshot(catalog: VideoPreviewCatalog, language: ResolvedLanguage = .en) -> SettingsSnapshot {
         SettingsSnapshot(strings: AppStrings(language: language), language: .system, mode: .dockToOrca, size: .medium,
-                         manuallyHidden: false, temporary: false, scope: .allWorkspaces, syncPaused: false,
-                         syncStatus: .paused, baseState: .idle, displayedState: preview ?? .idle, preview: preview,
+                         manuallyHidden: false, scope: .allWorkspaces, syncPaused: false,
+                         syncStatus: .paused, baseState: .idle, displayedState: .idle, catalog: catalog, preview: nil, packName: "Miko", packPath: nil,
+                         packSource: .bundled, packError: nil, canRestore: false, tempo: .lively, bubbles: true,
                          keyboardEnabled: false, keyboardStatus: .off, keyboardPathHint: false,
                          axEnabled: false, axStatus: .off, axPathHint: false, audioHintEnabled: true,
                          hasGreetingHistory: false, journal: .init())

@@ -8,19 +8,17 @@ public struct KeyboardSyncContext: Equatable, Sendable {
     public var isEnabled: Bool
     public var isManuallyHidden: Bool
     public var isPanelVisible: Bool
-    public var isPreviewOverrideActive: Bool
     public var isScreenLocked: Bool
     public var isSystemAsleep: Bool
     public var isOrcaFrontmost: Bool
     public var orcaPID: Int32?
 
     public init(isEnabled: Bool = false, isManuallyHidden: Bool = false, isPanelVisible: Bool = false,
-                isPreviewOverrideActive: Bool = false, isScreenLocked: Bool = false, isSystemAsleep: Bool = false,
+                isScreenLocked: Bool = false, isSystemAsleep: Bool = false,
                 isOrcaFrontmost: Bool = false, orcaPID: Int32? = nil) {
         self.isEnabled = isEnabled
         self.isManuallyHidden = isManuallyHidden
         self.isPanelVisible = isPanelVisible
-        self.isPreviewOverrideActive = isPreviewOverrideActive
         self.isScreenLocked = isScreenLocked
         self.isSystemAsleep = isSystemAsleep
         self.isOrcaFrontmost = isOrcaFrontmost
@@ -28,7 +26,7 @@ public struct KeyboardSyncContext: Equatable, Sendable {
     }
 
     fileprivate var eligiblePID: Int32? {
-        guard isEnabled, !isManuallyHidden, isPanelVisible, !isPreviewOverrideActive,
+        guard isEnabled, !isManuallyHidden, isPanelVisible,
               !isScreenLocked, !isSystemAsleep, isOrcaFrontmost else { return nil }
         return orcaPID
     }
