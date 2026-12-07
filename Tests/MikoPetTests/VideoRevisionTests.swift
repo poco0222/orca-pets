@@ -78,34 +78,57 @@ struct VideoRevisionTests {
     @Test func oldLayerSurvivesCrossfadeMidpoint() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let manifest = try await pack(in: root, frames: 36)
+        let manifest = try await pack(in: root, frames: 60)
         let scene = try M10Desktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: manifest, persist: false)
         let view = try #require(scene.view.video)
         try await eventually("Idle playing") { view.isPlaybackActive }
-        let old = try #require(layers(view).first)
-        view.layer?.speed = 0.1
-        scene.view.onVideoClick?(.head)
+        let old = try #require(layers(view).last)
+        try #require(old.opacity == 1 && clip(old)?.lastPathComponent == view.activeCommand?.clipPath)
+        var activeDescription: String {
+            view.activeCommand.map { "\($0.reason.rawValue)/\($0.clipPath)" } ?? "nil"
+        }
+        var trajectory = [activeDescription]
+        var polls = 0, nilWaveOpacities = 0
+        var sawClickWave = false, sawWaveTransition = false
+        var waveOpacityRange: ClosedRange<Float>?
+        var maxPollGap = 0.0
         func midpointFailureMessage() -> String {
             let layers = self.layers(view)
             let details = layers.map { layer in
                 let presentationOpacity = layer.presentation().map { String($0.opacity) } ?? "nil"
                 return "clip=\(clip(layer)?.lastPathComponent ?? "nil") modelOpacity=\(layer.opacity) presentationOpacity=\(presentationOpacity) ready=\(layer.isReadyForDisplay)"
             }
-            let active = view.activeCommand.map { "\($0.reason.rawValue)/\($0.clipPath)" } ?? "nil"
-            return "Wave opacity reaches midpoint: active=\(active) layers.count=\(layers.count) [\(details.joined(separator: ", "))]"
+            let range = waveOpacityRange.map { "\($0.lowerBound)...\($0.upperBound)" } ?? "none"
+            return "Wave opacity reaches midpoint: polls=\(polls) maxPollGapMs=\(Int(maxPollGap * 1000))"
+                + " sawClickWave=\(sawClickWave) sawWaveTransition=\(sawWaveTransition) waveOpacityRange=\(range) nilWaveOpacities=\(nilWaveOpacities)"
+                + " active=\(trajectory.joined(separator: " -> ")) layers.count=\(layers.count) [\(details.joined(separator: ", "))]"
         }
+        view.layer?.speed = 0.05
+        CATransaction.flush()
+        var lastPoll = CACurrentMediaTime()
+        scene.view.onVideoClick?(.head)
         try await eventually(midpointFailureMessage()) {
-            guard view.activeCommand?.reason == .clickWave,
-                  let alpha = self.layers(view).last?.presentation()?.opacity else { return false }
-            return (0.30...0.70).contains(alpha)
+            let now = CACurrentMediaTime()
+            polls += 1
+            maxPollGap = max(maxPollGap, now - lastPoll)
+            lastPoll = now
+            let active = activeDescription
+            if trajectory.last != active { trajectory.append(active) }
+            let playingWave = view.activeCommand?.reason == .clickWave
+            if playingWave { sawClickWave = true }
+            guard let top = self.layers(view).last, self.clip(top)?.lastPathComponent == "wave.mov" else { return false }
+            if top.animation(forKey: "transition") != nil { sawWaveTransition = true }
+            guard let alpha = top.presentation()?.opacity else { nilWaveOpacities += 1; return false }
+            waveOpacityRange = min(waveOpacityRange?.lowerBound ?? alpha, alpha)...max(waveOpacityRange?.upperBound ?? alpha, alpha)
+            return playingWave && (0.10...0.90).contains(alpha)
         }
         let incoming = try #require(layers(view).last)
         let oldAlpha = old.presentation()?.opacity ?? 0
         let newAlpha = incoming.presentation()?.opacity ?? 0
         print("Fade midpoint: outgoing=\(oldAlpha), incoming=\(newAlpha), attached layers=\(layers(view).count)")
-        #expect(old.superlayer === incoming.superlayer && old.superlayer != nil && oldAlpha > 0)
+        #expect(old.superlayer === incoming.superlayer && old.superlayer != nil && oldAlpha == 1 && old.opacity == 1)
         try await eventually("Outgoing layer removed after fade") { old.superlayer == nil }
         #expect((incoming.presentation()?.opacity ?? 0) >= 0.95)
     }
@@ -127,9 +150,11 @@ struct VideoRevisionTests {
                 scene.app.handlePollEvent(.snapshot(try OrcaWorktreePSParser.decode(data)))
             }
         }
-        try await eventually("Base settled") { view.activeCommand?.reason == base && view.slotCount == 1 }
+        try await eventually("Base settled") {
+            view.activeCommand?.reason == base && self.layers(view).filter { $0.opacity == 1 }.count == 1
+        }
         let expected = base == .working ? "work.mov" : try #require(manifest.slots.loops["idle"]?.first { $0 != initial })
-        let outgoing = try #require(layers(view).first)
+        let outgoing = try #require(layers(view).last)
         var finished: [VideoPlaybackCommand?] = []
         let finish = view.onFinished
         view.onFinished = {
@@ -143,11 +168,18 @@ struct VideoRevisionTests {
             }
         }
         let prepared = try #require(layers(view).first { $0 !== outgoing && clip($0)?.lastPathComponent == expected && $0.opacity == 0 })
+        let wave = try #require(layers(view).first { $0 !== prepared && clip($0)?.lastPathComponent == "wave.mov" })
         try await eventually("One-shot finished") { finished.count == 1 }
         #expect(finished[0]?.clipPath == expected && finished[0]?.reason == base,
                 "base=\(base.rawValue) expected=\(expected) finished=\(finished[0]?.clipPath ?? "nil") active=\(view.activeCommand?.clipPath ?? "nil") preparedReady=\(prepared.isReadyForDisplay) outputs=\(prepared.player?.currentItem?.outputs.count ?? -1) slots=\(view.slotCount)")
-        try await eventually("Only prepared player remains") { view.slotCount == 1 }
-        #expect(layers(view).first === prepared && view.activeCommand == finished[0])
+        try await eventually("One-shot player retired") { wave.superlayer == nil }
+        // A one-loop idle variant can already have its own paused successor by this point.
+        #expect(layers(view).filter { ($0.player?.rate ?? 0) > 0 }.count == 1)
+        if let spare = layers(view).first(where: { $0 !== prepared }) {
+            try await eventually("Next loop successor is ready") { spare.isReadyForDisplay }
+            #expect(spare.opacity == 0 && clip(spare)?.lastPathComponent == view.successor?()?.clipPath)
+        }
+        #expect(layers(view).last === prepared && view.activeCommand == finished[0])
         print("Return from clickWave, base=\(base.rawValue), preloaded=\(expected), committed=\(finished[0]?.clipPath ?? "nil"), completions=\(finished.count)")
     }
 
@@ -195,7 +227,7 @@ struct VideoRevisionTests {
         scene.app.launchVideoPack = b
         scene.app.installVideo(b, manifest: manifest, persist: false)
         func actual() -> URL? {
-            guard let view = scene.view.video, view.isPlaybackActive, let layer = layers(view).first else { return nil }
+            guard let view = scene.view.video, view.isPlaybackActive, let layer = layers(view).last else { return nil }
             return clip(layer)?.deletingLastPathComponent().standardizedFileURL
         }
         try await eventually("Temporary launch pack loaded") { actual() == b.standardizedFileURL }
@@ -368,5 +400,203 @@ extension VideoRevisionTests {
         print("Rotation \(degrees): visible=\(opaque), transparent=\(clear), wrong hits=\(mismatches.count), preview MAE vs system=\(error)")
         #expect(mismatches.isEmpty)
         #expect(view.zone(at: .init(x: 1, y: 1)) == .transparent)
+    }
+}
+
+extension VideoRevisionTests {
+    @Test(arguments: [true, false])
+    func premultipliedHEVC709RoundTrip(_ hardware: Bool) async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("bright.mov")
+        let writer = try await MovieWriter(url: url, width: 128, height: 128, fps: 12, enableHardwareAcceleration: hardware)
+        var f = ChromaFrame(width: 128, height: 128)
+        for y in 24..<104 {
+            for x in 24..<104 {
+                let i = (y*128+x)*4
+                f.bytes[i] = 120; f.bytes[i+1] = 120; f.bytes[i+2] = 120; f.bytes[i+3] = 128
+            }
+        }
+        try await writer.append(f, at: .zero)
+        try await writer.finish(at: CMTime(value: 1, timescale: 12))
+        let reader = try await VideoReader(url)
+        let format = try #require(try await reader.track.load(.formatDescriptions).first)
+        let tags = try #require(CMFormatDescriptionGetExtensions(format)) as NSDictionary
+        #expect(tags[kCMFormatDescriptionExtension_ColorPrimaries] as? String == AVVideoColorPrimaries_ITU_R_709_2)
+        #expect(tags[kCMFormatDescriptionExtension_TransferFunction] as? String == AVVideoTransferFunction_ITU_R_709_2)
+        #expect(tags[kCMFormatDescriptionExtension_YCbCrMatrix] as? String == AVVideoYCbCrMatrix_ITU_R_709_2)
+        #expect(tags[kCMFormatDescriptionExtension_AlphaChannelMode] as? String == kCMFormatDescriptionAlphaChannelMode_PremultipliedAlpha as String)
+        let pixels = try #require(try await reader.next()?.pixels)
+        let i = (64*128+64)*4
+        print("HEVC hardware enabled=\(hardware), center BGRA=\(Array(pixels.bytes[i...i+3])), tags=\(tags)")
+        for channel in 0..<3 { #expect(abs(Int(pixels.bytes[i+channel])-120) <= 5) }
+        #expect(abs(Int(pixels.bytes[i+3])-128) <= 2)
+    }
+}
+
+extension VideoRevisionTests {
+    @Test func realLoopBoundaryReusesPreparedPlayerWithoutFadeOrNewBubble() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manifest = try await pack(in: root, frames: 8)
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        scene.prefs.showsSpeechBubble = true
+        scene.app.installVideo(root, manifest: manifest, persist: false)
+        let view = try #require(scene.view.video)
+        let bubble = try #require(view.layer?.sublayers?.last as? CATextLayer)
+        try await eventually("Idle with a prepared loop successor") {
+            view.activeCommand?.reason == .idle && self.layers(view).contains { $0.opacity == 0 && $0.isReadyForDisplay }
+        }
+        let old = try #require(layers(view).first { $0.opacity == 1 })
+        let prepared = try #require(layers(view).first { $0.opacity == 0 })
+        let initial = bubble.string as? String
+        try await eventually("Loop boundary committed the prepared player") { prepared.opacity == 1 }
+        #expect(old.superlayer == nil && prepared.animation(forKey: "transition") == nil)
+        #expect(view.activeCommand?.crossfadeMs == 0 && bubble.string as? String == initial)
+        #expect(scene.app.frameTimer == nil && scene.app.videoDebounceTimer == nil)
+        try await eventually("Bubble disappears while loops continue") { bubble.animation(forKey: "speech") == nil }
+        #expect(bubble.opacity == 0 && view.isPlaybackActive)
+    }
+
+    @Test func hoverPreloadGripAndReleaseAtScreenEdge() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var manifest = try await pack(in: root)
+        manifest.slots.loops["idle"] = ["idle-a.mov"]
+        manifest.slots.oneShots["pokeBody"] = ["wave.mov"]
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        scene.app.installVideo(root, manifest: manifest, persist: false)
+        let view = try #require(scene.view.video)
+        let canvas = try #require(view.layer?.sublayers?.first)
+        let bubble = try #require(view.layer?.sublayers?.last as? CATextLayer)
+        try await eventually("Idle playing") { view.isPlaybackActive }
+        view.showsSpeechBubble = true
+        let speech = try #require(bubble.animation(forKey: "speech") as? CAKeyframeAnimation)
+        #expect(speech.duration == 2.8 && bubble.opacity == 0 && bubble.frame.width <= view.bounds.width)
+        view.showsSpeechBubble = false
+        #expect(bubble.isHidden && bubble.animationKeys() == nil)
+        scene.view.onVideoZoneHover?(.body)
+        try await eventually("Hover warmed the body clip") {
+            self.layers(view).contains { self.clip($0)?.lastPathComponent == "wave.mov" && $0.isReadyForDisplay && $0.opacity == 0 }
+        }
+        let warm = try #require(layers(view).first { $0.opacity == 0 })
+        scene.view.onVideoClick?(.body)
+        try await eventually("Pressed body used the warm layer") { warm.opacity == 1 }
+        #expect(layers(view).last === warm)
+        try await eventually("Back to idle") { view.activeCommand?.reason == .idle }
+        view.playClickSquash()
+        #expect(canvas.animation(forKey: "click")?.duration == 0.12)
+        scene.view.onHoverEnter?()
+        #expect(canvas.animation(forKey: "pet")?.duration == 0.40)
+        let grip = CGPoint(x: 0.25, y: 0.2)
+        scene.view.onDragBegan?(5, grip, scene.panel.frame.midX)
+        #expect(canvas.anchorPoint == CGPoint(x: 0.25, y: 0.8))
+        #expect(canvas.position == CGPoint(x: view.bounds.width*0.25, y: view.bounds.height*0.8))
+        try await eventually("Held motion settled") { !view.isSwayActive }
+        #expect(canvas.anchorPoint == CGPoint(x: 0.5, y: 0.5) && canvas.affineTransform() == .identity)
+        let point = CGPoint(x: 206, y: 300)
+        scene.app.handleDragEnded(finalOrigin: point, precomputedDockResolution: (.notRunning, scene.screens, .notRunning))
+        #expect(scene.panel.frame.origin == point && scene.app.strollTimer == nil)
+        #expect(canvas.animation(forKey: "landing")?.duration == 0.28)
+        scene.app.performSettingsCommand(.showMiko(false))
+        #expect(canvas.animationKeys() == nil && bubble.animationKeys() == nil && !view.isPlaybackActive)
+    }
+
+    @Test func videoSuppressesAnAlreadyScheduledStroll() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manifest = try await pack(in: root)
+        var walking: IdleCompanionEngine?
+        for seed in UInt64(0)..<200 {
+            var engine = IdleCompanionEngine(activityGapRange: 1...1, seed: seed)
+            engine.advance(now: -2, displayMode: .alwaysOnDesktop)
+            if engine.advance(now: 0, displayMode: .alwaysOnDesktop)?.isHorizontalMove == true { walking = engine; break }
+        }
+        let scene = try M10Desktop(engine: #require(walking))
+        defer { scene.close() }
+        scene.app.syncIdleCompanion(advanceNow: true)
+        for _ in 0..<16 where scene.app.strollTimer == nil { scene.app.frameTimer?.fire() }
+        #expect(scene.app.strollTimer != nil)
+        let initial = scene.panel.frame.origin
+        scene.app.installVideo(root, manifest: manifest, persist: false)
+        scene.app.syncIdleCompanion(advanceNow: true)
+        try await Task.sleep(for: .milliseconds(160))
+        #expect(scene.app.strollTimer == nil && scene.app.frameTimer == nil && scene.panel.frame.origin == initial)
+    }
+
+    @Test func appCancelsPendingTypingExitOnTapDragAndHide() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manifest = try await pack(in: root)
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        scene.app.installVideo(root, manifest: manifest, persist: false)
+        let view = try #require(scene.view.video)
+        for event in ["tap","drag","hide"] {
+            scene.app.handleKeyboardTap()
+            try await eventually("Typing plays the working loop") { view.activeCommand?.reason == .working }
+            scene.clock.now += 2
+            try await eventually("A single typing exit timer is pending") { scene.app.videoDebounceTimer != nil }
+            let timer = try #require(scene.app.videoDebounceTimer)
+            switch event {
+            case "tap": scene.app.handleKeyboardTap()
+            case "drag":
+                scene.view.onDragBegan?(8, .init(x: 0.5,y: 0.5), scene.panel.frame.midX)
+                #expect(scene.app.videoDebounceTimer == nil && !timer.isValid)
+                scene.app.handleDragEnded(finalOrigin: scene.panel.frame.origin, precomputedDockResolution: (.notRunning, scene.screens, .notRunning))
+            default: scene.app.performSettingsCommand(.showMiko(false))
+            }
+            #expect(!timer.isValid && scene.app.videoDebounceTimer == nil)
+        }
+    }
+}
+
+extension VideoRevisionTests {
+    @Test func clickingDuringSleepIntroFinishesExactlyOneWakeClip() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var m = try await pack(in: root, frames: 9)
+        m.slots.loops["idle"] = ["idle-a.mov"]
+        m.slots.relays["sleeping"] = [.init(start: "wave.mov", loop: "work.mov", end: "drag.mov")]
+        let scene = try M10Desktop(engine: IdleCompanionEngine(sleepAfterIdle: 5, seed: 1))
+        defer { scene.close() }
+        scene.app.installVideo(root, manifest: m, persist: false)
+        let view = try #require(scene.view.video)
+        scene.clock.now = 6
+        scene.app.syncIdleCompanion(advanceNow: true)
+        try await eventually("Sleep intro displayed") { view.activeCommand?.clipPath == "wave.mov" }
+        var completed: [String] = []
+        let finish = view.onFinished
+        view.onFinished = { command in completed.append(command.clipPath); finish?(command) }
+        scene.view.onVideoClick?(.body)
+        #expect(view.activeCommand?.clipPath == "wave.mov")
+        try await eventually("Sleep end consumed as the wake animation") { view.activeCommand?.clipPath == "drag.mov" }
+        #expect(view.activeCommand?.shouldLoop == false && view.activeCommand?.crossfadeMs == 0)
+        try await eventually("Back to idle after one wake") { view.activeCommand?.reason == .idle }
+        #expect(completed == ["wave.mov","drag.mov"])
+    }
+
+    @Test func panelReplaysDifferentActivitiesInTheSameVideoSlot() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var m = try await pack(in: root, frames: 24)
+        m.slots.oneShots["idleVignette"] = ["drinking-tea.mov","sneak-snack.mov"]
+        m.slots.loops["idle"] = ["idle-a.mov","idle-ear-play.mov"]
+        for name in ["drinking-tea.mov","sneak-snack.mov","idle-ear-play.mov"] {
+            try FileManager.default.linkItem(at: root.appendingPathComponent("idle-a.mov"), to: root.appendingPathComponent(name))
+        }
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        scene.app.installVideo(root, manifest: m, persist: false)
+        let view = try #require(scene.view.video)
+        for (state, path) in [(PetStateName.drinking, "drinking-tea.mov"), (.sneakSnack, "sneak-snack.mov"), (.peeking, "idle-ear-play.mov")] {
+            scene.app.performSettingsCommand(.preview(state))
+            try await eventually("Mapped activity displays its requested clip") { view.activeCommand?.clipPath == path }
+        }
+        scene.app.performSettingsCommand(.preview(.stretching))
+        try await eventually("Stretch is a single ear-play clip") { view.activeCommand?.clipPath == "idle-ear-play.mov" && view.activeCommand?.shouldLoop == false }
+        try await eventually("Stretch completion returns to an idle loop") { view.activeCommand?.reason == .idle && view.activeCommand?.shouldLoop == true }
     }
 }

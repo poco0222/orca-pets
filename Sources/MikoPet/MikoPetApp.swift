@@ -56,10 +56,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var videoRoot: URL?
     private var sessionVideoPackURL: URL?
     private var finishingVideoOneShot = false
-    private var preparedReturn: (target: VideoSlot, engine: VideoDirectorEngine)?
+    private var preparedReturn: (target: VideoActivityRequest, engine: VideoDirectorEngine)?
     private var videoDirector: VideoDirectorEngine?
     private var videoClick = VideoSlot.clickWave
-    private var lastVideoSlot: VideoSlot?
+    private var lastVideoActivity: VideoActivityRequest?
+    private(set) var videoDebounceTimer: Timer?
+    private var videoDeadline: TimeInterval?
+    private var hasPetVideo = false
     private var videoRequest = UUID()
 
     private var panel: PetPanel?
@@ -67,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var frameClock = FrameClock()
     private(set) var frameTimer: Timer?
     private var idleBehaviorTimer: Timer?
-    private var strollTimer: Timer?
+    private(set) var strollTimer: Timer?
     private var lastStrollTickTime: TimeInterval?
     private var activeEdgePeek: (side: ScreenEdgeSide, flush: CGPoint, restore: CGPoint)?
     private var walk: MikoWalk?
@@ -138,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopVideoDebounce()
         petView?.video?.unload()
         recordVisiblePresenceIfNeeded()
         placementSource = .hidden
@@ -197,6 +201,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         view.onDrop = { [weak self] url in
             if url.hasDirectoryPath { self?.loadVideo(url) } else { self?.importVideo(url) }
+        }
+        view.onVideoZoneHover = { [weak self] zone in
+            guard let self, let video = self.petView?.video, let root = self.videoRoot,
+                  var director = self.videoDirector, director.command?.shouldLoop == true,
+                  self.stateController.interaction == nil else { return }
+            let target: VideoSlot
+            switch zone {
+            case .head: target = self.hasPetVideo ? .petted : .clickWave
+            case .body: target = .pokeBody
+            case .tail: target = .touchTail
+            case .transparent: return
+            }
+            if let command = director.request(target, now: self.monotonicNow()) { video.preloadHover(command, root: root) }
         }
         view.onVideoClick = { [weak self] zone in
             guard let self else { return }
@@ -474,7 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         keyboardController.update(context: context, refreshPermission: refreshPermission)
     }
 
-    private func handleKeyboardTap() {
+    func handleKeyboardTap() {
         guard placementSource.allowsRuntimeActivity,
               previewStateOverride == nil,
               !manuallyHidden,
@@ -598,7 +615,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             updateSettingsWindow()
         }
 
-        if restart { lastVideoSlot = nil }
+        if restart { lastVideoActivity = nil }
         if changed || skippedRelease { stopFrameTimer() }
         renderCurrentFrame()
         scheduleNextFrameIfNeeded()
@@ -615,14 +632,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             video.setVisible(true)
             video.setDragHeld(stateController.isDragging)
             guard !finishingVideoOneShot else { return }
-            let slot = videoSlot(for: stateController)
-            if lastVideoSlot != slot {
-                lastVideoSlot = slot
+            let activity = videoActivity(for: stateController)
+            if lastVideoActivity != activity {
+                lastVideoActivity = activity
                 preparedReturn = nil
-                if let command = videoDirector?.request(slot, interrupt: stateController.isDragging || stateController.interaction == .clicking || stateController.interaction == .doubleClicking, restart: true) {
+                if let command = videoDirector?.request(activity.slot, interrupt: stateController.isDragging, restart: true,
+                    preferredClipHint: activity.preferredClipHint, forceOneShot: activity.forceOneShot,
+                    isTypingDriven: activity.isTypingDriven, now: monotonicNow()) {
                     video.play(command, root: videoRoot)
                 }
             }
+            syncVideoDebounce()
             video.prepareSuccessor()
             return
         }
@@ -886,6 +906,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func startStrollTimerIfNeeded() {
+        guard petView?.video == nil else { stopStrollTimer(persistOrigin: false); return }
         guard strollTimer == nil, animator?.isShowingNotice != true else { return }
         lastStrollTickTime = monotonicNow()
         let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
@@ -910,7 +931,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleStrollTick() {
-        guard canRunIdleCompanion,
+        guard petView?.video == nil, canRunIdleCompanion,
               preferences.displayMode == .alwaysOnDesktop,
               let panel,
               let activity = stateController.idleActivity, let direction = activity.strollDirection
@@ -1024,6 +1045,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         guard stateController.handleHoverEnter(now: monotonicNow()) else { return }
+        petView?.video?.playPetWiggle()
         recordJournal { $0.recordHeadPat() }
         interruptCompanionForMouse()
         syncPresentation(resetAnimationIfSame: true)
@@ -1043,6 +1065,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleDragBegan(deltaX: Double, grip: CGPoint, cursorX: Double) {
+        stopVideoDebounce()
+        petView?.video?.beginDrag(at: grip)
         activeEdgePeek = nil
         grumpiness.beginDrag()
         stateController.setPouting(false)
@@ -1213,7 +1237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let playLanding = petView?.video == nil && allowLanding && previewStateOverride == nil && spriteSheet?.manifest.hasDeclaredState(.landing) == true
         stateController.endDrag(playLanding: playLanding && edgeDecision == .none)
         advanceTypingStateIfNeeded()
-        if edgeDecision != .none && canRunIdleCompanion {
+        if petView?.video == nil && edgeDecision != .none && canRunIdleCompanion {
             let now = monotonicNow()
             switch edgeDecision {
             case let .peek(side, flush, restore):
@@ -1542,6 +1566,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func hidePanel() {
+        stopVideoDebounce()
         petView?.video?.setVisible(false)
         stopFrameTimer()
         resetPanelActivities()
@@ -1819,22 +1844,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshPlacementAndVisibility()
     }
 
-    private func videoSlot(for state: PetStateController) -> VideoSlot {
-        VideoSlot(animation: state.presentation.animation, click: state.interaction == .clicking ? videoClick : .clickWave)
+    private func videoActivity(for state: PetStateController) -> VideoActivityRequest {
+        .init(animation: state.presentation.animation, click: state.interaction == .clicking ? videoClick : .clickWave,
+              isTypingDriven: state.interaction == nil && state.isTyping && !state.baseState.isSeatedWork)
+    }
+
+    private func stopVideoDebounce() {
+        videoDebounceTimer?.invalidate(); videoDebounceTimer = nil; videoDeadline = nil
+    }
+
+    private func syncVideoDebounce() {
+        let now = monotonicNow()
+        guard isPanelVisible, !stateController.isDragging, let deadline = videoDirector?.nextDeadline(now: now) else {
+            stopVideoDebounce()
+            return
+        }
+        guard deadline != videoDeadline else { return }
+        stopVideoDebounce()
+        videoDeadline = deadline
+        let timer = Timer(timeInterval: max(0.001, deadline-now), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.videoDeadline == deadline else { return }
+                self.stopVideoDebounce()
+                if let command = self.videoDirector?.advance(now: self.monotonicNow()), let root = self.videoRoot {
+                    self.petView?.video?.play(command, root: root)
+                }
+                self.syncVideoDebounce()
+            }
+        }
+        videoDebounceTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func oneShotReturn(after state: PetStateController, advanced: Bool) -> VideoDirectorEngine? {
-        let slot = videoSlot(for: state)
-        let target = advanced || slot != videoDirector?.command?.reason ? slot : .idle
+        let activity = videoActivity(for: state)
+        let target = advanced || activity.slot != videoDirector?.command?.reason ? activity : .init(animation: .idle)
         if let preparedReturn, preparedReturn.target == target { return preparedReturn.engine }
-        guard var next = videoDirector, next.finished(returningTo: target) != nil else { return nil }
+        guard var next = videoDirector, next.finished(returningTo: target.slot, preferredClipHint: target.preferredClipHint,
+            forceOneShot: target.forceOneShot, isTypingDriven: target.isTypingDriven, now: monotonicNow()) != nil else { return nil }
         preparedReturn = (target, next)
         return next
     }
 
     private func previewVideoSuccessor() -> VideoPlaybackCommand? {
         guard var next = videoDirector else { return nil }
-        guard next.isPlayingOneShot else { return next.finished() }
+        if next.command?.shouldLoop == true { return next.peekNextLoopCommand(now: monotonicNow()) }
+        guard next.isPlayingOneShot else { return next.finished(now: monotonicNow()) }
         var state = stateController, sequence = director
         let finishingStep = state.directorStep != nil
         let advanced = state.handleAnimationFinished()
@@ -1847,10 +1902,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func installVideo(_ root: URL, manifest: VideoPackManifest, persist: Bool) {
         guard let petView else { return }
+        stopVideoDebounce()
+        stopStrollTimer(persistOrigin: true)
+        cancelEdgePeek()
+        hasPetVideo = manifest.slots.relays["petted"]?.isEmpty == false
         let video = VideoPetView(frame: petView.bounds)
         video.hitZones = manifest.hitZones
         video.showsSpeechBubble = preferences.showsSpeechBubble
         video.successor = { [weak self] in self?.previewVideoSuccessor() }
+        video.onLoopCompleted = { [weak self, weak video] command in
+            guard let self, let video, self.petView?.video === video, self.videoDirector?.command == command else { return }
+            if let next = self.videoDirector?.loopCompleted(now: self.monotonicNow()) { video.play(next, root: root) }
+            self.syncVideoDebounce()
+        }
         video.onFinished = { [weak self, weak video] command in
             guard let self, let video, self.petView?.video === video, self.videoDirector?.command == command else { return }
             if self.videoDirector?.isPlayingOneShot == true {
@@ -1858,29 +1922,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.finishingVideoOneShot = true
                 let advanced = self.finishPresentation(now: self.monotonicNow(), finishingDirectorStep: self.stateController.directorStep != nil)
                 self.finishingVideoOneShot = false
-                self.lastVideoSlot = self.videoSlot(for: self.stateController)
+                self.lastVideoActivity = self.videoActivity(for: self.stateController)
                 self.videoDirector = self.oneShotReturn(after: self.stateController, advanced: advanced)
                 self.preparedReturn = nil
                 if let next = self.videoDirector?.command { video.play(next, root: root) }
-            } else if let next = self.videoDirector?.finished() {
+            } else if let next = self.videoDirector?.finished(now: self.monotonicNow()) {
                 video.play(next, root: root)
             }
+            self.syncVideoDebounce()
         }
         stopFrameTimer()
         videoRoot = root
         sessionVideoPackURL = root
         preparedReturn = nil
         videoDirector = VideoDirectorEngine(manifest: manifest, seed: .random(in: 0...UInt64.max))
-        lastVideoSlot = nil
+        lastVideoActivity = nil
         petView.installVideo(video)
         if persist { preferences.videoPackPath = root.path; preferences.rendererBackend = .videoAlpha }
         renderCurrentFrame()
     }
 
     @objc func useClassicRenderer() {
+        stopVideoDebounce()
         videoRequest = UUID()
         petView?.installVideo(nil)
-        videoRoot = nil; videoDirector = nil; lastVideoSlot = nil
+        videoRoot = nil; videoDirector = nil; lastVideoActivity = nil
         preferences.rendererBackend = .sprite2D
         syncPresentation(resetAnimationIfSame: true)
     }

@@ -12,15 +12,17 @@ enum VideoCommands {
         guard args.count >= count else { throw VideoError("Missing path for \(command)") }
         let input = URL(fileURLWithPath: args[1])
         let output = count == 3 ? URL(fileURLWithPath: args[2]) : nil
-        var options = VideoIngestOptions(), preview: URL?
+        var options = VideoIngestOptions(), preview: URL?, referenceClip: URL?
         var i = count
         while i < args.count {
             let flag = args[i]
             guard command.hasPrefix("--ingest") else { throw VideoError("Unexpected option: \(flag)") }
+            if flag == "--strict-quality" { options.enforceQualityGate = true; i += 1; continue }
             if flag == "--trim-corner-watermark" { options.trimCornerWatermark = true; i += 1; continue }
             guard i+1 < args.count else { throw VideoError("Missing value for \(flag)") }
             let value = args[i+1]
             switch flag {
+            case "--reference-clip": referenceClip = URL(fileURLWithPath: value)
             case "--key":
                 guard let key = VideoKey(rawValue: value) else { throw VideoError("Unknown chroma key: \(value)") }
                 options.key = key
@@ -36,6 +38,7 @@ enum VideoCommands {
             }
             i += 2
         }
+        if let referenceClip { options.referenceAnchor = try await VideoChromaIngestor.measureReferenceAnchor(from: referenceClip, options: options) }
         let json: Data
         switch command {
         case "--ingest-video": json = try await VideoChromaIngestor.json(VideoChromaIngestor.ingest(input, to: output!, options: options, preview: preview))
@@ -56,21 +59,33 @@ enum VideoCommands {
     }
 }
 
-extension VideoSlot {
-    init(animation: PetStateName, click: VideoSlot) {
+struct VideoActivityRequest: Equatable {
+    let animation: PetStateName
+    let slot: VideoSlot
+    var preferredClipHint: String?
+    var forceOneShot = false
+    let isTypingDriven: Bool
+
+    init(animation: PetStateName, click: VideoSlot = .clickWave, isTypingDriven: Bool = false) {
+        self.animation = animation
+        self.isTypingDriven = isTypingDriven
         switch animation {
-        case .idle, .landing, .sitting: self = .idle
-        case .running, .workIntense: self = .working
-        case .waiting: self = .waiting
-        case .review: self = .review
-        case .failed, .rainShelter: self = .failed
-        case .petted: self = .petted
-        case .sleeping, .drowsySit: self = .sleeping
-        case .pouting: self = .pouting
-        case .dragged: self = .dragged
-        case .jumping, .cheerJump, .startled: self = .cheer
-        case .waving, .notice: self = click
-        default: self = .idleVignette
+        case .idle, .landing, .sitting, .runningRight, .runningLeft, .tiptoeLeft, .tiptoeRight, .edgePeekLeft, .edgePeekRight: slot = .idle
+        case .running, .workIntense: slot = .working
+        case .waiting: slot = .waiting
+        case .review: slot = .review
+        case .failed, .rainShelter: slot = .failed
+        case .petted: slot = .petted
+        case .sleeping, .drowsySit: slot = .sleeping
+        case .pouting: slot = .pouting
+        case .dragged: slot = .dragged
+        case .jumping, .cheerJump: slot = .cheer
+        case .waving, .notice: slot = click
+        case .drinking: slot = .idleVignette; preferredClipHint = "drinking-tea"
+        case .sneakSnack: slot = .idleVignette; preferredClipHint = "sneak-snack"
+        case .peeking, .listening, .tailGrooming, .stretching:
+            slot = .idle; preferredClipHint = "idle-ear-play"; forceOneShot = animation == .stretching
+        case .startled: slot = .sleeping; preferredClipHint = "sleep-end"; forceOneShot = true
         }
     }
 }

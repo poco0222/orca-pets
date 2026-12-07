@@ -6,14 +6,14 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 
 ### 原生透明视频引擎（HEVC-with-Alpha）与无 `ffmpeg` 抠像入库管线
 
-- **核心清单、三区命中与接力导演**（`Sources/MikoVideoCore/{VideoPackManifest,VideoTouchZone,VideoDirectorEngine}.swift`）：
-  - 全部采用纯值类型与可注入确定性随机种子，定义 `VideoPackManifest`（版本、画布尺寸、脚底基线、站高比例、头/身/尾三区椭圆与路径边界安全校验）、基于不透明像素采样（`alpha >= 128`）的 `VideoTouchZone` 三区交互判定，以及支持循环池防近期连播、`start → loop → end` 三段接力与单次动作完成回落仲裁的 `VideoDirectorEngine`。
+- **核心清单、三区命中、接力导演与确定性气泡**（`Sources/MikoVideoCore/{VideoPackManifest,VideoTouchZone,VideoDirectorEngine,VideoSpeechBubble}.swift`）：
+  - 全部采用纯值类型、可注入单调时钟与确定性随机种子：定义 `VideoPackManifest`（版本、画布尺寸、脚底基线、站高比例、可选整包统一锚点 `referenceAnchor`、头/身/尾三区椭圆与路径边界安全校验）、基于不透明像素采样（`alpha >= 128`）的 `VideoTouchZone` 三区交互判定、支持多句防连播短语轮换的 `VideoSpeechBubble`，以及 `VideoDirectorEngine`（循环池防近期连播、`idle` 每 2–4 轮循环边界 `0 ms` 自然轮换 `idle-ear-play` / 偶发 `idleVignette`、`start → loop → end` 接力 `0 ms` 硬切、未播完 `intro` 排队保护、打字态 `working` 最短 1 轮循环 + `1.5 s` 自然回落防抖而不拖慢互动与告警）。
 - **双槽透明视频播放器与原生抠像入库链**（`Sources/MikoVideo/{VideoPetView,ChromaFrame,VideoChromaIngestor,VideoPackLibrary,VideoMedia}.swift`、`Sources/MikoPet/VideoCommands.swift`）：
-  - `VideoPetView` 基于 macOS 原生 `AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerLayer` 实现双槽预载、120 ms 交叉淡化、旋转元数据（`preferredTransform`）显示方向适配、单指针 Alpha 像素命中、拖拽倾角阻尼弹簧与停稳停解码，以及隐藏/锁屏/休眠零活跃播放器和零帧计时器。
-  - 无外部 `ffmpeg` 依赖：基于 `AVFoundation` / `VideoToolbox` 原生实现 `--ingest-video`、`--ingest-batch`、`--verify-video-pack`、`--render-video-preview` 离线 CLI；支持洋红幕（`#FF00FF`，首选防薄荷绿卫衣与翡翠眼误抠）与绿幕（`#00FF00`）四边连通域洪泛保护与去溢色、512×512 脚底归一化、完全出画裁边统计、硬编 HEVC-with-Alpha `.mov`、严格包目录边界校验（防软链接越界）与 128 pt 深浅底审片导出。
-- **双渲染后端接入、拖拽加载与出片指南**（`Sources/MikoPet/{MikoPetApp,PetPanel,PetPreferences,OrcaWindowTracker}.swift`、`docs/miko-video-prompts.md`）：
-  - 默认保持经典 2D 透明 HEIC 图集启动（旧 v1–v4 资产包零回归）；支持通过 `--renderer video --video-pack <目录>` 临时启动（不覆盖持久化偏好且支持模式往返恢复）、状态栏菜单切换「经典图集 / 透明视频（番剧版）」、选包/导入单条视频/开关非敏感短气泡，以及直接拖放 `.mp4`/`.mov` 或视频包文件夹至宠物窗口加载。
-  - 全程严守 L0 零权限与隐私红线；实测完成 29 个套件 215 项严格零警告测试、两轮独立只读复核（7 项阻断全部闭合）与 16 条外部 AI 真片整包入库验证，详录见 [docs/changes/miko-video-engine.md](docs/changes/miko-video-engine.md) 与 [docs/miko-video-prompts.md](docs/miko-video-prompts.md)。
+  - `VideoPetView` 基于 macOS 原生 `AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerLayer` 实现双槽预载与 `preroll`、三区悬停预载、非透底顶层 `easeInEaseOut` 淡入与接力/循环边界 `0 ms` 硬切、`AVPlayerLooper.loopCount` KVO 零定时器轮换、旋转元数据（`preferredTransform`）显示方向适配、单指针 Alpha 像素命中、抓点支点拖拽倾角阻尼弹簧与停稳停解码、纯 CoreAnimation 瞬时微物理手感（120 ms 点击轻压弹、摸头轻晃、松手落地弹跳）与约 2.5 s 自动淡出自适应短气泡，保持隐藏/锁屏/休眠零活跃播放器和零多余定时器唤醒。
+  - 无外部 `ffmpeg` 依赖：基于 `AVFoundation` / `VideoToolbox` 原生实现 `--ingest-video`、`--ingest-batch`、`--verify-video-pack`、`--render-video-preview` 离线 CLI（支持 `--reference-clip` 与 `--strict-quality`）；支持按首帧四边中位数估计幕布色、洋红幕四边洪泛 + 全局内部封闭高置信孔洞剔除（面积 ≥ 12 px）、自适应宽度柔边与小面积悬浮半透明道具反混合去溢色（保护薄荷绿卫衣、翡翠瞳、橙发、白袜与浅粉腮红）、基于 `idle` 脚底与躯干中心的整包统一缩放锚点、显式 `PremultipliedAlpha + BT.709` HEVC-with-Alpha 编码、`IngestReport` 内部/边缘残留统计与严格质检门槛、防软链接越界校验与 128 pt 深浅底审片导出。
+- **双渲染后端接入、精确语义映射与出片指南**（`Sources/MikoPet/{MikoPetApp,PetPanel,PetPreferences,OrcaWindowTracker}.swift`、`docs/miko-video-prompts.md`）：
+  - 默认保持经典 2D 透明 HEIC 图集启动（旧 v1–v4 资产包零回归）；视频模式精确映射喝茶/偷吃/小动作/伸展与睡醒单次动作并在无走路素材时禁用窗口水平散步与贴边位移，单击/双击优先走短收尾、仅拖拽使用硬打断；支持 `--renderer video --video-pack <目录>` 临时启动、状态栏菜单切换与拖放导入。
+  - 全程严守 L0 零权限与隐私红线；实测完成 29 个套件 **236 项**严格零警告测试、多轮独立只读复核（含 `claude-vm` 两轮复核阻断全闭环）与全套 24 条 720p 洋红幕真实原片整包重建与严格质检，详录见 [docs/changes/video-alpha-chroma-and-liveliness.md](docs/changes/video-alpha-chroma-and-liveliness.md)、[docs/changes/miko-video-engine.md](docs/changes/miko-video-engine.md) 与 [docs/miko-video-prompts.md](docs/miko-video-prompts.md)。
 
 ### 动画资产重塑 · 全 31 态（932 帧）`master-v3-3q` 统一收官（Batch 1–4）
 
@@ -190,8 +190,8 @@ bash Scripts/install_app.sh --dest ~/Applications --no-launch
 # 6. 仅直接运行仓库内的 dist 产物（零权限快速试跑）
 open dist/MikoPet.app
 
-# 7. 原生无 ffmpeg 抠像批量制作透明视频包、校验、导出审片并以视频模式启动（提示词与命名见 docs/miko-video-prompts.md）
-dist/MikoPet.app/Contents/MacOS/MikoPet --ingest-batch ~/Desktop/miko-raw ~/Desktop/miko-video-pack --key magenta
+# 7. 原生无 ffmpeg 抠像批量制作透明视频包（支持 --strict-quality 与 --reference-clip）、校验、导出审片并以视频模式启动（提示词与命名见 docs/miko-video-prompts.md）
+dist/MikoPet.app/Contents/MacOS/MikoPet --ingest-batch ~/Desktop/miko-raw ~/Desktop/miko-video-pack --key magenta --strict-quality
 dist/MikoPet.app/Contents/MacOS/MikoPet --verify-video-pack ~/Desktop/miko-video-pack
 dist/MikoPet.app/Contents/MacOS/MikoPet --render-video-preview ~/Desktop/miko-video-pack ~/Desktop/miko-preview.png
 open -n dist/MikoPet.app --args --renderer video --video-pack ~/Desktop/miko-video-pack

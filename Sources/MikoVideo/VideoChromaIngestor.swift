@@ -7,6 +7,9 @@ public struct VideoIngestOptions: Sendable {
     public var width = 512, height = 512
     public var footBaselineY = 0.90, standingHeightRatio = 0.74
     public var fps: Double?
+    public var referenceAnchor: VideoReferenceAnchor?
+    public var qualityGate = VideoChromaQualityGate()
+    public var enforceQualityGate = false
     public var trimCornerWatermark = false
     public init() {}
 }
@@ -17,9 +20,42 @@ public struct IngestReport: Codable, Sendable {
     public let frames, clippedFrameCount: Int
     public let loopSeamMAE, fps: Double
     public let inspection: VideoInspection
+    public let chromaQuality: ChromaQualityStats?
 }
 
 public enum VideoChromaIngestor {
+    private static func resolveKey(_ requested: VideoKey, first: ChromaFrame, reader: VideoReader, source: URL) async throws -> VideoKey {
+        guard requested == .auto else { return requested }
+        if !first.hasTransparency, try await reader.track.load(.mediaCharacteristics).contains(.containsAlphaChannel) {
+            let probe = try await VideoReader(source)
+            while let next = try await probe.next() {
+                if next.pixels.hasTransparency { return .alpha }
+            }
+        }
+        return try first.detectedKey()
+    }
+
+    public static func measureReferenceAnchor(from source: URL, options: VideoIngestOptions = .init()) async throws -> VideoReferenceAnchor {
+        let reader = try await VideoReader(source)
+        guard let sample = try await reader.next() else { throw VideoError("Empty reference video") }
+        var frame = try sample.pixels.oriented(reader.transform)
+        let key = try await resolveKey(options.key, first: frame, reader: reader, source: source)
+        frame.matte(key: key, trimCorners: options.trimCornerWatermark)
+        let anchor = try frame.primaryAnchor()
+        return VideoReferenceAnchor(centerX: anchor.centerX/Double(frame.width), footY: anchor.bottom/Double(frame.height),
+            subjectHeight: anchor.height/Double(frame.height), sourceWidth: frame.width, sourceHeight: frame.height, sourceClip: source.lastPathComponent)
+    }
+
+    private static func anchor(for frame: ChromaFrame, reference: VideoReferenceAnchor?) throws -> ChromaFrame.Anchor {
+        guard let reference else { return try frame.primaryAnchor() }
+        try reference.validate()
+        let w = Double(frame.width), h = Double(frame.height)
+        if let rw = reference.sourceWidth, let rh = reference.sourceHeight, abs((w/h)/(Double(rw)/Double(rh))-1) > 0.05 {
+            return try frame.primaryAnchor()
+        }
+        return .init(centerX: reference.centerX*w, bottom: reference.footY*h, height: reference.subjectHeight*h)
+    }
+
     public static func ingest(_ source: URL, to output: URL, options: VideoIngestOptions = .init(), preview: URL? = nil) async throws -> IngestReport {
         let fm = FileManager.default
         let preview = preview ?? output.deletingPathExtension().appendingPathExtension("png")
@@ -53,7 +89,7 @@ public enum VideoChromaIngestor {
             throw VideoError("Invalid video duration or frame interval")
         }
         let writer = try await MovieWriter(url: temp, width: options.width, height: options.height, fps: fps)
-        var key = options.key, anchor: ChromaFrame.Anchor?
+        var key = options.key, anchor: ChromaFrame.Anchor?, screenColor: ScreenKeyColor?
         var first: ChromaFrame?, last: (frame: ChromaFrame, clipped: Bool)?, encodedLast: ChromaFrame?
         var sourceHasTransparency = false
         var count = 0, clipped = 0
@@ -75,19 +111,13 @@ public enum VideoChromaIngestor {
         while let sample = try await reader.next() {
             try Task.checkCancellation()
             var pixels = try sample.pixels.oriented(reader.transform)
-            if key == .auto {
-                // An alpha movie may open on a fully opaque frame. Confirm transparency in later frames before choosing chroma.
-                if !pixels.hasTransparency, try await reader.track.load(.mediaCharacteristics).contains(.containsAlphaChannel) {
-                    let probe = try await VideoReader(source)
-                    while let next = try await probe.next() {
-                        if next.pixels.hasTransparency { key = .alpha; break }
-                    }
-                }
-                if key == .auto { key = try pixels.detectedKey() }
+            if anchor == nil {
+                key = try await resolveKey(key, first: pixels, reader: reader, source: source)
+                if key != .alpha { screenColor = pixels.estimateScreenColor(for: key) }
             }
             if key == .alpha && !sourceHasTransparency { sourceHasTransparency = pixels.hasTransparency }
-            pixels.matte(key: key, trimCorners: options.trimCornerWatermark)
-            if anchor == nil { anchor = try pixels.primaryAnchor() }
+            pixels.matte(key: key, trimCorners: options.trimCornerWatermark, screenColor: screenColor)
+            if anchor == nil { anchor = try Self.anchor(for: pixels, reference: options.referenceAnchor) }
             guard sample.time.isNumeric else { throw VideoError("Invalid frame timestamp") }
             if origin == nil { origin = sample.time }
             let time = sample.time - (origin ?? .zero)
@@ -102,10 +132,13 @@ public enum VideoChromaIngestor {
         guard key != .alpha || sourceHasTransparency else { throw VideoError("Alpha input contains no transparent pixels") }
         guard let first, let encodedLast, count > 0 else { throw VideoError("Empty input video") }
         try await writer.finish(at: end)
-        let inspection = try await MovieInspection.inspect(temp, width: options.width, height: options.height) { try $0.writePNG(to: tempPreview) }
+        let (inspection, stats) = try await MovieInspection.inspect(temp, width: options.width, height: options.height, key: key, qualityGate: options.qualityGate) { try $0.writePNG(to: tempPreview) }
         guard inspection.frames == count else { throw VideoError("Decoded frame count differs from encoded frame count") }
+        if options.enforceQualityGate && !stats.passedGate {
+            throw VideoError("Chroma quality gate failed for \(source.lastPathComponent): interior=\(stats.maxInteriorResidualPixels), edge=\(stats.maxEdgeSpillPixels), worst frame=\(stats.worstFrameIndex)")
+        }
         let report = IngestReport(source: source.lastPathComponent, key: key, frames: count, clippedFrameCount: clipped,
-                                  loopSeamMAE: first.mae(to: encodedLast), fps: fps, inspection: inspection)
+                                  loopSeamMAE: first.mae(to: encodedLast), fps: fps, inspection: inspection, chromaQuality: stats)
         try json(report).write(to: tempReport)
         try publish([(tempPreview, preview), (tempReport, reportURL), (temp, output)])
         return report

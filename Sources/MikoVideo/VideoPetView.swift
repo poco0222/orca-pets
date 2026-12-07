@@ -15,6 +15,9 @@ public final class VideoPetView: NSView {
         var ready: NSKeyValueObservation?
         var itemChanged: NSKeyValueObservation?
         var looperStatus: NSKeyValueObservation?
+        var loopObservation: NSKeyValueObservation?
+        var prerollStatus: NSKeyValueObservation?
+        var prerollStarted = false
         var end: NSObjectProtocol?
         weak var sampledItem: AVPlayerItem?
         var lastSample: CVPixelBuffer?
@@ -53,6 +56,8 @@ public final class VideoPetView: NSView {
             }
         }
         func stop() {
+            player.cancelPendingPrerolls()
+            loopObservation = nil; prerollStatus = nil
             loadTransform?.cancel()
             ready = nil; itemChanged = nil; looperStatus = nil
             if let end { NotificationCenter.default.removeObserver(end); self.end = nil }
@@ -119,6 +124,10 @@ public final class VideoPetView: NSView {
     private var deferred: (VideoPlaybackCommand, URL)?
     private let canvas = CALayer()
     private let bubble = CATextLayer()
+    private let bubbleFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+    private var phrases = VideoSpeechBubble(seed: .random(in: 0...UInt64.max))
+    private var preparedForHover = false
+    private var gripAnchor = CGPoint(x: 0.5, y: 0.5)
     private var visible = false
     private var sway = MikoSway()
     private var swayTimer: Timer?
@@ -128,9 +137,10 @@ public final class VideoPetView: NSView {
     private var lastDragMotion = 0.0
     private var dragIsStill: Bool { dragHeld && swayTimer == nil }
     public var successor: (() -> VideoPlaybackCommand?)?
+    public var onLoopCompleted: ((VideoPlaybackCommand) -> Void)?
     public var onFinished: ((VideoPlaybackCommand) -> Void)?
     public var hitZones = VideoHitZones()
-    public var showsSpeechBubble = false { didSet { updateBubble() } }
+    public var showsSpeechBubble = false { didSet { if oldValue != showsSpeechBubble { updateBubble() } } }
     public var isPlaybackActive: Bool { visible && slots.contains { ($0?.player.rate ?? 0) > 0 } }
     var activeCommand: VideoPlaybackCommand? { current.flatMap { slots[$0]?.command } }
     var loopCount: Int { current.flatMap { slots[$0]?.looper?.loopCount } ?? 0 }
@@ -143,6 +153,7 @@ public final class VideoPetView: NSView {
         layer?.backgroundColor = NSColor.clear.cgColor
         layer?.addSublayer(canvas)
         layer?.addSublayer(bubble)
+        bubble.font = bubbleFont; bubble.opacity = 0
         bubble.fontSize = 11; bubble.alignmentMode = .center
         bubble.foregroundColor = NSColor.white.cgColor
         bubble.backgroundColor = NSColor.black.withAlphaComponent(0.68).cgColor
@@ -159,9 +170,9 @@ public final class VideoPetView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         canvas.bounds = CGRect(origin: .zero, size: bounds.size)
-        canvas.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        positionCanvas(at: dragHeld && isSwayActive ? gripAnchor : CGPoint(x: 0.5, y: 0.5))
         for slot in slots.compactMap({ $0 }) { slot.layer.frame = canvas.bounds }
-        bubble.frame = CGRect(x: max(0,bounds.midX-32), y: bounds.maxY-17, width: 64, height: 16)
+        layoutBubble()
         bubble.contentsScale = window?.backingScaleFactor ?? 2
         CATransaction.commit()
     }
@@ -170,6 +181,8 @@ public final class VideoPetView: NSView {
         guard visible else { deferred = (command, root); return }
         let index = current == 0 ? 1 : 0
         if prepared == index, slots[index]?.command == command, slots[index]?.root == root {
+            slots[index]?.prerollStatus = nil
+            slots[index]?.player.cancelPendingPrerolls()
             prepared = nil
             pending = index
             revealIfReady()
@@ -188,13 +201,27 @@ public final class VideoPetView: NSView {
     }
 
     public func prepareSuccessor() {
-        guard visible, pending == nil, let current, let playing = slots[current],
-              !playing.command.shouldLoop else { return }
+        guard visible, pending == nil, let current, let playing = slots[current] else { return }
+        guard let command = successor?() else {
+            if let prepared, !preparedForHover { slots[prepared]?.stop(); slots[prepared] = nil; self.prepared = nil }
+            return
+        }
+        preload(command, root: playing.root, hover: false)
+    }
+
+    public func preloadHover(_ command: VideoPlaybackCommand, root: URL) {
+        guard visible, pending == nil, activeCommand?.shouldLoop == true, successor?() == nil else { return }
+        preload(command, root: root, hover: true)
+    }
+
+    private func preload(_ command: VideoPlaybackCommand, root: URL, hover: Bool) {
+        guard let current else { return }
         let spare = 1-current
-        guard slots[spare] == nil || prepared == spare, let command = successor?(),
-              slots[spare]?.command != command else { return }
+        guard slots[spare] == nil || prepared == spare else { return }
+        preparedForHover = hover
+        if slots[spare]?.command == command && slots[spare]?.root == root { return }
         prepared = spare
-        load(command, root: playing.root, at: spare)
+        load(command, root: root, at: spare)
     }
 
     private func load(_ command: VideoPlaybackCommand, root: URL, at index: Int) {
@@ -202,7 +229,35 @@ public final class VideoPetView: NSView {
         let slot = Slot(root: root, command: command)
         slots[index] = slot
         slot.layer.frame = canvas.bounds
-        canvas.addSublayer(slot.layer)
+        if prepared == index, let current, let active = slots[current] {
+            canvas.insertSublayer(slot.layer, below: active.layer)
+        } else {
+            canvas.addSublayer(slot.layer)
+        }
+        if let looper = slot.looper {
+            slot.loopObservation = looper.observe(\.loopCount, options: [.old, .new]) { @Sendable [weak self, weak slot] _, change in
+                guard let old = change.oldValue, let new = change.newValue, new > old else { return }
+                Task { @MainActor in
+                    for _ in old..<new {
+                        guard let self, let slot, self.visible, self.current == index, self.slots[index] === slot,
+                              self.pending == nil else { return }
+                        self.onLoopCompleted?(command)
+                        self.prepareSuccessor()
+                    }
+                }
+            }
+        }
+        if prepared == index {
+            slot.prerollStatus = slot.player.observe(\.status, options: [.initial, .new]) { @Sendable [weak self, weak slot] _, _ in
+                Task { @MainActor in
+                    guard let self, let slot, self.visible, self.pending == nil, self.prepared == index,
+                          self.slots[index] === slot, slot.player.status == .readyToPlay, slot.player.rate == 0,
+                          !slot.prerollStarted else { return }
+                    slot.prerollStarted = true
+                    slot.player.preroll(atRate: 1) { _ in }
+                }
+            }
+        }
         if !command.shouldLoop {
             slot.end = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: slot.player.currentItem, queue: .main) { [weak self, weak slot] _ in
                 MainActor.assumeIsolated {
@@ -224,8 +279,11 @@ public final class VideoPetView: NSView {
         pending = nil; current = next; slot.ready = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let duration = Double(slot.command.crossfadeMs) / 1000
-        if let old {
+        let duration = dragIsStill ? 0 : Double(slot.command.crossfadeMs) / 1000
+        if canvas.sublayers?.last !== slot.layer { canvas.addSublayer(slot.layer) }
+        if let old, duration > 0 {
+            old.layer.removeAnimation(forKey: "transition")
+            old.layer.opacity = 1
             CATransaction.setCompletionBlock { [weak self, weak old] in
                 Task { @MainActor in
                     guard let self, let old, let oldIndex, self.slots[oldIndex] === old, self.current != oldIndex else { return }
@@ -233,16 +291,20 @@ public final class VideoPetView: NSView {
                     self.prepareSuccessor()
                 }
             }
-            for (layer, from, to) in [(old.layer, Float(1), Float(0)), (slot.layer, Float(0), Float(1))] {
-                let fade = CABasicAnimation(keyPath: "opacity")
-                fade.fromValue = from; fade.toValue = to; fade.duration = duration
-                layer.add(fade, forKey: "transition")
-                layer.opacity = to
-            }
-        } else { slot.layer.opacity = 1 }
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = Float(0); fade.toValue = Float(1); fade.duration = duration
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            slot.layer.add(fade, forKey: "transition")
+            slot.layer.opacity = 1
+        } else {
+            slot.layer.opacity = 1
+            if let oldIndex { old?.stop(); slots[oldIndex] = nil }
+        }
         CATransaction.commit()
         if !dragIsStill { slot.player.play() }
-        updateBubble()
+        if !dragIsStill, slot.command.speechCue != .silent, old?.command.reason != slot.command.reason || slot.command.speechCue == .action {
+            updateBubble()
+        }
         prepareSuccessor()
     }
 
@@ -268,6 +330,8 @@ public final class VideoPetView: NSView {
                 } else { slots[i]?.stop(); slots[i] = nil }
             }
             dragHeld = false
+            canvas.removeAllAnimations()
+            bubble.removeAllAnimations()
             stopSway()
         }
     }
@@ -279,10 +343,64 @@ public final class VideoPetView: NSView {
     }
 
     private func updateBubble() {
-        let messages: [VideoSlot: String] = [.working: "工作中", .waiting: "等你拍板", .review: "搞定啦！", .failed: "下雨啦",
-            .petted: "再摸一下", .pokeBody: "嗯？", .touchTail: "是尾巴！", .cheer: "好耶！", .clickWave: "你好呀"]
-        bubble.string = current.flatMap { slots[$0].flatMap { messages[$0.command.reason] } }
-        bubble.isHidden = !showsSpeechBubble || bubble.string == nil
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        bubble.removeAllAnimations()
+        guard visible, showsSpeechBubble, let current = activeCommand else { bubble.isHidden = true; return }
+        bubble.string = phrases.next(for: current.reason)
+        layoutBubble()
+        bubble.opacity = 0; bubble.isHidden = false
+        let animation = CAKeyframeAnimation(keyPath: "opacity")
+        animation.values = [Float(0), Float(1), Float(1), Float(0)]
+        animation.keyTimes = [0, 0.06, 0.86, 1]
+        animation.duration = 2.8
+        bubble.add(animation, forKey: "speech")
+    }
+
+    private func layoutBubble() {
+        let text = (bubble.string as? String ?? "") as NSString
+        let size = text.size(withAttributes: [.font: bubbleFont])
+        let width = min(bounds.width, ceil(size.width)+12), height = ceil(size.height)+3
+        bubble.frame = CGRect(x: bounds.midX-width/2, y: bounds.maxY-height-1, width: width, height: height)
+    }
+
+    private func positionCanvas(at anchor: CGPoint) {
+        canvas.anchorPoint = anchor
+        canvas.position = CGPoint(x: bounds.minX+bounds.width*anchor.x, y: bounds.minY+bounds.height*anchor.y)
+    }
+
+    public func beginDrag(at gripFraction: CGPoint) {
+        gripAnchor = .init(x: max(0.15, min(0.85, gripFraction.x)), y: max(0.15, min(0.85, 1-gripFraction.y)))
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        canvas.removeAllAnimations()
+        positionCanvas(at: gripAnchor)
+        CATransaction.commit()
+    }
+
+    private func squash(_ scales: [CGFloat], duration: Double, key: String) {
+        guard visible else { return }
+        let animation = CAKeyframeAnimation(keyPath: "transform")
+        animation.values = scales.map { sy in
+            var transform = CATransform3DMakeScale(1/sy, sy, 1)
+            transform.m42 = (sy-1)*bounds.height*(canvas.anchorPoint.y-0.1)
+            return NSValue(caTransform3D: transform)
+        }
+        animation.duration = duration
+        animation.calculationMode = .cubic
+        canvas.add(animation, forKey: key)
+    }
+
+    public func playClickSquash() { squash([1, 0.94, 1.02, 1], duration: 0.12, key: "click") }
+    public func playLandingBounce() { squash([1, 0.92, 1.04, 0.99, 1], duration: 0.28, key: "landing") }
+
+    public func playPetWiggle() {
+        guard visible else { return }
+        let wiggle = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        let radians = 2.5 * Double.pi / 180
+        wiggle.values = [0, radians, -radians, radians/2, 0]
+        wiggle.duration = 0.40
+        wiggle.calculationMode = .cubic
+        canvas.add(wiggle, forKey: "pet")
     }
 
     public func zone(at point: CGPoint) -> VideoTouchZone {
@@ -295,7 +413,10 @@ public final class VideoPetView: NSView {
         guard dragHeld != held else { return }
         dragHeld = held
         if held { noteDragMotion(dx: 0) }
-        else if visible, let current { slots[current]?.player.play() }
+        else if visible {
+            if let current { slots[current]?.player.play() }
+            playLandingBounce()
+        }
     }
 
     public func drag(by dx: Double, dy: Double = 0) {
@@ -325,10 +446,15 @@ public final class VideoPetView: NSView {
             // A vertical drag has no tilt. Let successive pointer events keep its video moving.
             if dragHeld && now - lastDragMotion < 0.10 { return }
             stopSway()
-            if dragHeld { for slot in slots.compactMap({ $0 }) { slot.player.pause() } }
+            if dragHeld {
+                bubble.removeAllAnimations()
+                canvas.removeAllAnimations()
+                for slot in slots.compactMap({ $0 }) { slot.player.pause() }
+            }
             return
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        if dragHeld { positionCanvas(at: gripAnchor) }
         canvas.setAffineTransform(CGAffineTransform(rotationAngle: max(-1,min(1,sway.lean)) * 14 * .pi / 180))
         CATransaction.commit()
     }
@@ -338,6 +464,7 @@ public final class VideoPetView: NSView {
         sway = MikoSway(); horizontalTravel = 0
         CATransaction.begin(); CATransaction.setDisableActions(true)
         canvas.setAffineTransform(.identity)
+        positionCanvas(at: .init(x: 0.5, y: 0.5))
         CATransaction.commit()
     }
 }

@@ -37,11 +37,30 @@ public struct VideoSlots: Codable, Sendable {
     }
 }
 
+public struct VideoReferenceAnchor: Codable, Equatable, Sendable {
+    public let centerX, footY, subjectHeight: Double
+    public let sourceWidth, sourceHeight: Int?
+    public let sourceClip: String?
+
+    public init(centerX: Double, footY: Double, subjectHeight: Double, sourceWidth: Int? = nil,
+                sourceHeight: Int? = nil, sourceClip: String? = nil) {
+        self.centerX = centerX; self.footY = footY; self.subjectHeight = subjectHeight
+        self.sourceWidth = sourceWidth; self.sourceHeight = sourceHeight; self.sourceClip = sourceClip
+    }
+
+    public func validate() throws {
+        guard [centerX, footY, subjectHeight].allSatisfy({ $0 > 0 && $0 <= 1 }),
+              (sourceWidth == nil) == (sourceHeight == nil),
+              sourceWidth ?? 1 > 0, sourceHeight ?? 1 > 0 else { throw VideoError("Invalid video reference anchor") }
+    }
+}
+
 public struct VideoPackManifest: Codable, Sendable {
     public var version = 1
     public var name: String
     public var canvasWidth = 512, canvasHeight = 512
     public var footBaselineY = 0.90, standingHeightRatio = 0.74
+    public var referenceAnchor: VideoReferenceAnchor?
     public var hitZones = VideoHitZones()
     public var slots = VideoSlots()
     public init(name: String) { self.name = name }
@@ -54,6 +73,7 @@ public struct VideoPackManifest: Codable, Sendable {
         canvasHeight = try c.decodeIfPresent(Int.self, forKey: .canvasHeight) ?? 512
         footBaselineY = try c.decodeIfPresent(Double.self, forKey: .footBaselineY) ?? 0.9
         standingHeightRatio = try c.decodeIfPresent(Double.self, forKey: .standingHeightRatio) ?? 0.74
+        referenceAnchor = try c.decodeIfPresent(VideoReferenceAnchor.self, forKey: .referenceAnchor)
         hitZones = try c.decodeIfPresent(VideoHitZones.self, forKey: .hitZones) ?? .init()
         slots = try c.decode(VideoSlots.self, forKey: .slots)
     }
@@ -65,6 +85,7 @@ public struct VideoPackManifest: Codable, Sendable {
     }
 
     public func validate() throws {
+        try referenceAnchor?.validate()
         guard version == 1, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               (1...4096).contains(canvasWidth), (1...4096).contains(canvasHeight),
               footBaselineY > 0, footBaselineY <= 1, standingHeightRatio > 0, standingHeightRatio <= footBaselineY,

@@ -22,7 +22,12 @@ struct VideoPackManifestTests {
         let manifest = try VideoPackManifest.load(in: root)
         #expect(manifest.canvasWidth == 512 && manifest.canvasHeight == 512)
         #expect(manifest.standingHeightRatio == 0.74 && manifest.footBaselineY == 0.9)
-        #expect(manifest.paths == ["idle.mov"])
+        #expect(manifest.paths == ["idle.mov"] && manifest.referenceAnchor == nil)
+        for invalid in [0.0, -0.1, 1.01, .nan, .infinity] {
+            var bad = manifest
+            bad.referenceAnchor = .init(centerX: 0.5, footY: 1, subjectHeight: invalid)
+            #expect(throws: VideoError.self) { try bad.validate() }
+        }
         let link = root.appendingPathComponent("outside.mov")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
         var modified = manifest
