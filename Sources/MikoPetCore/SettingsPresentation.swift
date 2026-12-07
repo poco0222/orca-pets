@@ -15,28 +15,11 @@ extension IdleCompanionEngine {
     }
 }
 
-public enum PreviewWindowPlacement {
-    public static func initialFrame(beside window: CGRect, size: CGSize, in screen: CGRect) -> CGRect {
-        let width = min(size.width, screen.width), height = min(size.height, screen.height)
-        let left = window.minX - screen.minX, right = screen.maxX - window.maxX
-        let gap: CGFloat = 12
-        let maxX = screen.maxX - width, maxY = screen.maxY - height
-        if max(left, right) >= width + gap {
-            let x = right >= width + gap ? window.maxX + gap : window.minX - gap - width
-            return CGRect(x: min(maxX, max(screen.minX, x)),
-                          y: min(maxY, max(screen.minY, window.midY - height / 2)),
-                          width: width, height: height)
-        }
-
-        let corners = [CGPoint(x: maxX, y: screen.minY), screen.origin,
-                       CGPoint(x: maxX, y: maxY), CGPoint(x: screen.minX, y: maxY)]
-        let frames = corners.map { CGRect(origin: $0, size: CGSize(width: width, height: height)) }
-        func overlap(_ frame: CGRect) -> CGFloat {
-            let rect = frame.intersection(window)
-            return rect.isEmpty ? 0 : rect.width * rect.height
-        }
-        return frames.dropFirst().reduce(frames[0]) { overlap($1) < overlap($0) ? $1 : $0 }
-    }
+/// Official macOS appearance preference for the Settings window.
+public enum AppAppearance: String, CaseIterable, Codable, Equatable, Sendable {
+    case system
+    case light
+    case dark
 }
 
 public struct SettingsPresentation: Equatable, Sendable {

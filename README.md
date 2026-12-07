@@ -1,8 +1,16 @@
 # MikoPet (orca-pets)
 
-MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已全面收敛至**原生 HEVC-with-Alpha 透明视频引擎与内置开箱即用视频包（`Assets/VideoPack/`）**，支持零权限桌面伴随与 Orca 窗口吸附（L0）、Orca 代理状态实时联动、可选键盘敲击节奏与辅助功能窗口增强（L1 / L2）、匿名陪伴手账、分级动作调速、无 `ffmpeg` 原生抠像入库管线，以及**不干扰真实桌宠的独立原生动作预览窗口**（早期 M1–M10 的 2D 图集与 OpenBone 演进记录保留在下方历史里程碑与 Git 历史中）。
+MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已全面收敛至**原生 HEVC-with-Alpha 透明视频引擎与内置开箱即用视频包（`Assets/VideoPack/`）**，支持零权限桌面伴随与 Orca 窗口吸附（L0）、Orca 代理状态实时联动、可选键盘敲击节奏与辅助功能窗口增强（L1 / L2）、匿名陪伴手账、分级动作调速、无 `ffmpeg` 原生抠像入库管线，以及**不干扰真实桌宠的设置页内嵌动作预览与 macOS 官方外观切换**（早期 M1–M10 的 2D 图集与 OpenBone 演进记录保留在下方历史里程碑与 Git 历史中）。
 
 ## 已完成里程碑
+
+### 设置窗口内嵌动作预览、拓宽分栏布局与 macOS 官方外观基准
+
+- **动作预览集成、左右分栏布局与默认尺寸升级**（`Sources/MikoPet/{ActionPreviewController,SettingsView,SettingsWindowController,PetPreferences,MikoPetApp}.swift`、`Sources/MikoPetCore/{SettingsPresentation,Localization}.swift`）：
+  - 移除独立预览小窗（`ActionPreviewWindowController`、`PreviewWindowPlacement`）及自定义浅/深/透明底色切换；将设置窗口拓宽至 `860 × 540 pt`（小屏按可见区自动收敛，支持最小化），「动作预览」页升级为左侧可滚动动作分组网格 + 右侧固定原生预览舞台（超窄屏自动降级为上下布局）；「常规外观」与「动作预览」中的**动作速度**统一采用与「尺寸」一致的分段选择器（`原速 / 灵动 / 轻快`），实时同步偏好、主宠与预览倍率；默认桌宠尺寸升级为 `256 pt`（适配 4K/高分屏）。
+  - 进入「动作预览」页时自动在独立 `VideoPetView` 中播放，**完全不干扰真实桌宠的动作、位置、Orca 同步、L1/L2 增强与陪伴手账**；切离「动作预览」页或关闭设置窗口时立即 `unload()` 释放全部播放器槽（`slotCount == 0`），窗口隐藏/最小化、应用隐藏、锁屏或系统休眠时自动暂停。
+- **macOS 官方外观基准**（`Sources/MikoPetCore/{SettingsPresentation,Localization}.swift`、`Sources/MikoPet/{PetPreferences,SettingsView,SettingsWindowController}.swift`）：
+  - 在「设置… → 常规外观 → 界面」新增官方外观偏好 `AppAppearance`（**跟随系统** `nil` / **浅色** `.aqua` / **深色** `.darkAqua`）并持久化，统一驱动整个设置窗口与内嵌预览舞台的原生系统材质与配色；详见 [docs/changes/integrated-action-preview.md](docs/changes/integrated-action-preview.md)。
 
 ### 全面收敛原生透明视频引擎、内置视频包与独立动作预览窗口
 
@@ -181,7 +189,7 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 ## 常用命令
 
 ```bash
-# 1. 运行严格零警告全量单测（覆盖核心仲裁、视频包解析/只读事务保护、独立动作预览与双窗隔离、Orca 同步、L1/L2 与手账）
+# 1. 运行严格零警告全量单测（覆盖核心仲裁、视频包解析/只读事务保护、设置内嵌动作预览与主宠隔离、macOS 外观切换、Orca 同步、L1/L2 与手账）
 swift test -Xswiftc -warnings-as-errors
 
 # 2. 检查 C 运动模块零警告与 Shell 脚本语法
