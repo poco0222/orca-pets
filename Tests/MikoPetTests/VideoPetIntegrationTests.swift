@@ -62,6 +62,11 @@ struct VideoPetIntegrationTests {
         #expect(prefs.rendererBackend == .videoAlpha && app.frameTimer == nil)
         let point: (Double, Double) -> CGPoint = { x, y in .init(x: view.bounds.width*x, y: view.bounds.height*(1-y)) }
         try await eventually { view.zone(at: point(0.45,0.34)) == .head }
+        let event = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point(0.44,0.63), modifierFlags: [],
+            timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        host.mouseDown(with: event)
+        #expect(view.layer?.sublayers?.first?.animation(forKey: "click")?.duration == 0.12)
+        host.cancelActiveDrag()
         #expect(view.zone(at: point(0.44,0.63)) == .body)
         #expect(view.zone(at: point(0.69,0.70)) == .tail)
         #expect(view.zone(at: point(0.02,0.02)) == .transparent)
@@ -80,7 +85,11 @@ struct VideoPetIntegrationTests {
         for transition in [tracker.setScreenLocked, tracker.setSystemAsleep, { app.performSettingsCommand(.showMiko(!$0)) }] {
             view.drag(by: 10)
             #expect(view.isSwayActive)
+            view.showsSpeechBubble = true
+            view.playPetWiggle()
             transition(true)
+            #expect(view.layer?.sublayers?.allSatisfy { $0.animationKeys()?.isEmpty != false } == true)
+            #expect(app.videoDebounceTimer == nil)
             #expect(!view.isPlaybackActive && !view.isSwayActive && app.frameTimer == nil)
             transition(false)
             try await eventually { view.isPlaybackActive }

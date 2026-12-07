@@ -93,7 +93,13 @@ final class MovieWriter {
                 settings[AVVideoEncoderSpecificationKey] = [
                     kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: enableHardwareAcceleration
                 ]
+                settings[AVVideoColorPropertiesKey] = [
+                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+                ]
                 settings[AVVideoCompressionPropertiesKey] = [
+                    kVTCompressionPropertyKey_AlphaChannelMode as String: kVTAlphaChannelMode_PremultipliedAlpha,
                     kVTCompressionPropertyKey_TargetQualityForAlpha as String: 0.95,
                     AVVideoExpectedSourceFrameRateKey: fps, AVVideoQualityKey: 0.9
                 ]
@@ -101,7 +107,9 @@ final class MovieWriter {
             guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw VideoError("Video encoder rejected settings") }
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
             guard writer.canAdd(input) else { throw VideoError("Cannot attach video encoder") }
-            let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
             writer.add(input)
             guard writer.startWriting() else { throw writer.error ?? VideoError("Cannot start encoder") }
             writer.startSession(atSourceTime: .zero)
@@ -144,13 +152,35 @@ final class MovieWriter {
     }
 }
 
+public struct VideoChromaQualityGate: Codable, Equatable, Sendable {
+    public var maxInteriorResidualPixels, maxEdgeSpillPixels: Int
+    public init(maxInteriorResidualPixels: Int = 12, maxEdgeSpillPixels: Int = 64) {
+        self.maxInteriorResidualPixels = maxInteriorResidualPixels
+        self.maxEdgeSpillPixels = maxEdgeSpillPixels
+    }
+}
+
+public struct ChromaQualityStats: Codable, Equatable, Sendable {
+    public let maxInteriorResidualPixels, maxEdgeSpillPixels: Int
+    public let meanInteriorResidualPixels, meanEdgeSpillPixels: Double
+    public let worstFrameIndex: Int
+    public let passedGate: Bool
+}
+
 public struct VideoInspection: Codable, Sendable {
     public let frames, width, height: Int
     public let hasAlpha: Bool
 }
 
 enum MovieInspection {
-    static func inspect(_ url: URL, width: Int? = nil, height: Int? = nil, preview: ((ChromaFrame) throws -> Void)? = nil) async throws -> VideoInspection {
+    static func inspect(_ url: URL, width: Int? = nil, height: Int? = nil,
+                        preview: ((ChromaFrame) throws -> Void)? = nil) async throws -> VideoInspection {
+        try await inspect(url, width: width, height: height, key: .alpha, preview: preview).inspection
+    }
+
+    static func inspect(_ url: URL, width: Int? = nil, height: Int? = nil, key: VideoKey,
+                        qualityGate: VideoChromaQualityGate = .init(), preview: ((ChromaFrame) throws -> Void)? = nil)
+                        async throws -> (inspection: VideoInspection, chromaQuality: ChromaQualityStats) {
         let reader = try await VideoReader(url)
         let formats = try await reader.track.load(.formatDescriptions)
         guard formats.contains(where: { CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_HEVC }),
@@ -161,6 +191,7 @@ enum MovieInspection {
         var transparent = false, solid = false
         var samples: [CGImage] = [], last: CGImage?
         var firstTime: CMTime?
+        var maxInterior = 0, maxEdge = 0, totalInterior = 0, totalEdge = 0, worstIndex = 0, worstCount = 0
         while let sample = try await reader.next() {
             let frame = try sample.pixels.oriented(reader.transform)
             if let width, width != frame.width { throw VideoError("Canvas width mismatch: \(url.lastPathComponent)") }
@@ -182,6 +213,12 @@ enum MovieInspection {
                 }
                 last = image
             }
+            if key != .alpha {
+                let (interior, edge) = frame.chromaResidualMetrics(for: key)
+                maxInterior = max(maxInterior, interior); maxEdge = max(maxEdge, edge)
+                totalInterior += interior; totalEdge += edge
+                if interior + edge > worstCount { worstCount = interior + edge; worstIndex = count }
+            }
             count += 1
         }
         guard count > 0, transparent, solid else { throw VideoError("Clip lacks visible subject or transparent background: \(url.lastPathComponent)") }
@@ -189,7 +226,10 @@ enum MovieInspection {
             while samples.count < 5 { samples.append(last) }
             try preview(contactSheet(samples))
         }
-        return VideoInspection(frames: count, width: w, height: h, hasAlpha: true)
+        let stats = ChromaQualityStats(maxInteriorResidualPixels: maxInterior, maxEdgeSpillPixels: maxEdge,
+            meanInteriorResidualPixels: Double(totalInterior)/Double(count), meanEdgeSpillPixels: Double(totalEdge)/Double(count),
+            worstFrameIndex: worstIndex, passedGate: key == .alpha || (maxInterior <= qualityGate.maxInteriorResidualPixels && maxEdge <= qualityGate.maxEdgeSpillPixels))
+        return (VideoInspection(frames: count, width: w, height: h, hasAlpha: true), stats)
     }
 
     private static func contactSheet(_ samples: [CGImage]) throws -> ChromaFrame {

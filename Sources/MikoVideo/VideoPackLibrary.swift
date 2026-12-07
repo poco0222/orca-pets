@@ -124,6 +124,20 @@ public enum VideoPackLibrary {
         var opts = options
         opts.width = manifest.canvasWidth; opts.height = manifest.canvasHeight
         opts.footBaselineY = manifest.footBaselineY; opts.standingHeightRatio = manifest.standingHeightRatio
+        let sortedFiles = files.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        func outputPath(_ file: URL) -> String {
+            "clips/" + file.deletingPathExtension().lastPathComponent + ".mov"
+        }
+        if let reference = opts.referenceAnchor {
+            try reference.validate()
+            manifest.referenceAnchor = reference
+        } else if manifest.referenceAnchor == nil || (!single && Set(manifest.paths).isSubset(of: sortedFiles.map(outputPath))) {
+            let idle = sortedFiles.filter { (try? ClipName($0))?.slot == .idle }
+            if let source = idle.first(where: { $0.lastPathComponent.lowercased().contains("idle-breathe") }) ?? idle.first {
+                manifest.referenceAnchor = try await VideoChromaIngestor.measureReferenceAnchor(from: source, options: opts)
+            }
+        }
+        opts.referenceAnchor = manifest.referenceAnchor
         let reportURL = stage.appendingPathComponent("ingest-report.json")
         var reports: [String: IngestReport] = [:]
         if let file = try openExistingReport(in: stage) {
@@ -132,12 +146,13 @@ public enum VideoPackLibrary {
         }
         var relayParts: [String: [String: [String: String]]] = [:]
         var seen = Set<String>()
-        for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        for file in sortedFiles {
             let parsed = try ClipName(file, unknown: single ? .idle : nil)
-            let filename = file.deletingPathExtension().lastPathComponent + ".mov"
-            let path = "clips/" + filename
+            let path = outputPath(file)
+            let output = stage.appendingPathComponent(path)
+            let filename = output.lastPathComponent
             guard !filename.contains(":"), !filename.contains("\\"), seen.insert(path.lowercased()).inserted else { throw VideoError("Invalid or duplicate output name: \(filename)") }
-            reports[path] = try await VideoChromaIngestor.ingest(file, to: clips.appendingPathComponent(filename), options: opts)
+            reports[path] = try await VideoChromaIngestor.ingest(file, to: output, options: opts)
             let key = parsed.slot.rawValue
             if parsed.slot.isRelay {
                 guard relayParts[key]?[parsed.variant]?[parsed.part] == nil else { throw VideoError("Duplicate relay phase: \(filename)") }

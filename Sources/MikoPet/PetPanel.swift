@@ -34,6 +34,7 @@ class PetPanel: NSPanel {
 @MainActor
 final class PetContentView: NSView {
     private(set) var video: VideoPetView?
+    var onVideoZoneHover: ((VideoTouchZone) -> Void)?
     var onVideoClick: ((VideoTouchZone) -> Void)?
     var onDrop: ((URL) -> Void)?
     private var pressedZone = VideoTouchZone.transparent
@@ -230,7 +231,9 @@ final class PetContentView: NSView {
 
     private func trackHead(at point: CGPoint, pointerEvent: Bool = false) {
         guard !didStartDragging else { return }
-        if !isPointInHead(at: point) {
+        let zone = video?.zone(at: point)
+        if let zone { onVideoZoneHover?(zone) }
+        if !(zone.map { $0 == .head } ?? isPointInHead(at: point)) {
             onHoverExit?()
             if pointerEvent && !isTrackingLeftMouse { onPanelPointerEntered?() }
         } else if !isTrackingLeftMouse {
@@ -239,7 +242,6 @@ final class PetContentView: NSView {
     }
 
     private func isPointInHead(at point: CGPoint) -> Bool {
-        if let video { return video.zone(at: point) == .head }
         let frame = spriteLayer.frame
         guard frame.contains(point), let image = hoverImage else { return false }
         let x = (point.x - frame.minX) / frame.width
@@ -275,6 +277,7 @@ final class PetContentView: NSView {
         if let video {
             pressedZone = video.zone(at: local)
             guard pressedZone != .transparent else { return }
+            video.playClickSquash()
         }
         isTrackingLeftMouse = true
         didStartDragging = false
