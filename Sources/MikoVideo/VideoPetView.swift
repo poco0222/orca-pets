@@ -9,7 +9,7 @@ public final class VideoPetView: NSView {
     private final class Slot {
         let player = AVQueuePlayer()
         let layer = AVPlayerLayer()
-        let command: VideoPlaybackCommand
+        var command: VideoPlaybackCommand
         let root: URL
         var looper: AVPlayerLooper?
         var ready: NSKeyValueObservation?
@@ -35,6 +35,7 @@ public final class VideoPetView: NSView {
                 self?.transform = transform
             }
             player.isMuted = true
+            player.defaultRate = Float(command.playbackRate)
             player.actionAtItemEnd = command.shouldLoop ? .advance : .pause
             player.automaticallyWaitsToMinimizeStalling = false
             layer.videoGravity = .resizeAspect
@@ -55,6 +56,17 @@ public final class VideoPetView: NSView {
                 layer.player = player
             }
         }
+        func startPlaying() {
+            player.defaultRate = Float(command.playbackRate)
+            player.play()
+        }
+
+        func prerollIfReady() {
+            guard !prerollStarted, player.status == .readyToPlay, player.rate == 0 else { return }
+            prerollStarted = true
+            player.preroll(atRate: Float(command.playbackRate)) { _ in }
+        }
+
         func stop() {
             player.cancelPendingPrerolls()
             loopObservation = nil; prerollStatus = nil
@@ -209,6 +221,25 @@ public final class VideoPetView: NSView {
         preload(command, root: playing.root, hover: false)
     }
 
+    public func updateActiveCommand(_ command: VideoPlaybackCommand) {
+        if let deferred, deferred.0.clipPath == command.clipPath, deferred.0.reason == command.reason {
+            self.deferred = (command, deferred.1)
+        }
+        if let index = pending ?? current, let slot = slots[index],
+           slot.command.clipPath == command.clipPath, slot.command.reason == command.reason {
+            slot.command = command
+            slot.player.defaultRate = Float(command.playbackRate)
+            if pending == nil, visible, !dragIsStill, slot.player.rate > 0 {
+                slot.player.rate = Float(command.playbackRate)
+            }
+        }
+        if preparedForHover {
+            if let prepared { slots[prepared]?.stop(); slots[prepared] = nil; self.prepared = nil }
+            preparedForHover = false
+        }
+        prepareSuccessor()
+    }
+
     public func preloadHover(_ command: VideoPlaybackCommand, root: URL) {
         guard visible, pending == nil, activeCommand?.shouldLoop == true, successor?() == nil else { return }
         preload(command, root: root, hover: true)
@@ -219,7 +250,17 @@ public final class VideoPetView: NSView {
         let spare = 1-current
         guard slots[spare] == nil || prepared == spare else { return }
         preparedForHover = hover
-        if slots[spare]?.command == command && slots[spare]?.root == root { return }
+        if let slot = slots[spare], slot.root == root, slot.command.clipPath == command.clipPath,
+           slot.command.shouldLoop == command.shouldLoop {
+            if slot.command != command {
+                slot.command = command
+                slot.player.defaultRate = Float(command.playbackRate)
+                slot.player.cancelPendingPrerolls()
+                slot.prerollStarted = false
+                slot.prerollIfReady()
+            }
+            return
+        }
         prepared = spare
         load(command, root: root, at: spare)
     }
@@ -241,7 +282,7 @@ public final class VideoPetView: NSView {
                     for _ in old..<new {
                         guard let self, let slot, self.visible, self.current == index, self.slots[index] === slot,
                               self.pending == nil else { return }
-                        self.onLoopCompleted?(command)
+                        self.onLoopCompleted?(slot.command)
                         self.prepareSuccessor()
                     }
                 }
@@ -251,10 +292,8 @@ public final class VideoPetView: NSView {
             slot.prerollStatus = slot.player.observe(\.status, options: [.initial, .new]) { @Sendable [weak self, weak slot] _, _ in
                 Task { @MainActor in
                     guard let self, let slot, self.visible, self.pending == nil, self.prepared == index,
-                          self.slots[index] === slot, slot.player.status == .readyToPlay, slot.player.rate == 0,
-                          !slot.prerollStarted else { return }
-                    slot.prerollStarted = true
-                    slot.player.preroll(atRate: 1) { _ in }
+                          self.slots[index] === slot else { return }
+                    slot.prerollIfReady()
                 }
             }
         }
@@ -263,7 +302,7 @@ public final class VideoPetView: NSView {
                 MainActor.assumeIsolated {
                     guard let self, let slot, self.visible, self.current == index, self.slots[index] === slot,
                           self.pending == nil else { return }
-                    self.onFinished?(command)
+                    self.onFinished?(slot.command)
                 }
             }
         }
@@ -301,7 +340,7 @@ public final class VideoPetView: NSView {
             if let oldIndex { old?.stop(); slots[oldIndex] = nil }
         }
         CATransaction.commit()
-        if !dragIsStill { slot.player.play() }
+        if !dragIsStill { slot.startPlaying() }
         if !dragIsStill, slot.command.speechCue != .silent, old?.command.reason != slot.command.reason || slot.command.speechCue == .action {
             updateBubble()
         }
@@ -312,7 +351,7 @@ public final class VideoPetView: NSView {
         guard value != visible else { return }
         visible = value
         if value {
-            if let current, !dragIsStill { slots[current]?.player.play() }
+            if let current, !dragIsStill { slots[current]?.startPlaying() }
             if let deferred {
                 self.deferred = nil
                 play(deferred.0, root: deferred.1)
@@ -414,7 +453,7 @@ public final class VideoPetView: NSView {
         dragHeld = held
         if held { noteDragMotion(dx: 0) }
         else if visible {
-            if let current { slots[current]?.player.play() }
+            if let current { slots[current]?.startPlaying() }
             playLandingBounce()
         }
     }
@@ -429,7 +468,7 @@ public final class VideoPetView: NSView {
         horizontalTravel += dx
         lastDragMotion = ProcessInfo.processInfo.systemUptime
         guard swayTimer == nil else { return }
-        if dragHeld, let current { slots[current]?.player.play() }
+        if dragHeld, let current { slots[current]?.startPlaying() }
         lastSwayTime = lastDragMotion
         let timer = Timer(timeInterval: 1/60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tickSway() }

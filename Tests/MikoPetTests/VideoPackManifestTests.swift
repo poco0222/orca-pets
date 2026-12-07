@@ -20,6 +20,7 @@ struct VideoPackManifestTests {
         #expect(throws: VideoError.self) { try VideoPackManifest.load(in: root) }
         try Data().write(to: root.appendingPathComponent("idle.mov"))
         let manifest = try VideoPackManifest.load(in: root)
+        #expect(manifest.playbackRates == nil)
         #expect(manifest.canvasWidth == 512 && manifest.canvasHeight == 512)
         #expect(manifest.standingHeightRatio == 0.74 && manifest.footBaselineY == 0.9)
         #expect(manifest.paths == ["idle.mov"] && manifest.referenceAnchor == nil)
@@ -34,6 +35,30 @@ struct VideoPackManifestTests {
         modified.slots.oneShots["cheer"] = ["outside.mov"]
         try JSONEncoder().encode(modified).write(to: path)
         #expect(throws: VideoError.self) { try VideoPackManifest.load(in: root) }
+    }
+
+    @Test func playbackRatesRoundTripAndDefaultEmptyPools() throws {
+        var manifest = videoTestManifest()
+        manifest.playbackRates = .init(transitions: 4, slots: ["sleeping": 0.25], clips: ["wave.mov": 1.8])
+        let decoded = try JSONDecoder().decode(VideoPackManifest.self, from: JSONEncoder().encode(manifest))
+        try decoded.validate()
+        #expect(decoded.playbackRates == manifest.playbackRates)
+        let partial = try JSONDecoder().decode(VideoPlaybackRates.self, from: Data(#"{"transitions":1.2}"#.utf8))
+        #expect(partial == .init(transitions: 1.2))
+    }
+
+    @Test func rejectsInvalidPlaybackRateValuesAndKeys() {
+        var manifest = videoTestManifest()
+        for rate in [0.0, -0.5, 0.24, 4.01, .nan, .infinity] {
+            for rates in [VideoPlaybackRates(transitions: rate), .init(slots: ["idle": rate]), .init(clips: ["idle.mov": rate])] {
+                manifest.playbackRates = rates
+                #expect(throws: VideoError.self) { try manifest.validate() }
+            }
+        }
+        for rates in [VideoPlaybackRates(slots: ["missing": 1]), .init(clips: ["missing.mov": 1])] {
+            manifest.playbackRates = rates
+            #expect(throws: VideoError.self) { try manifest.validate() }
+        }
     }
 
     @Test(arguments: ["", "..", "../a.mov", "/a.mov", "clips/../a.mov", "clips//a.mov", "C:\\a.mov", "a.mp4"])

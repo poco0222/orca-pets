@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import MikoPetCore
+import MikoVideoCore
 
 enum RendererBackend: String { case sprite2D, videoAlpha }
 
@@ -17,8 +18,13 @@ final class PetPreferences {
         get { defaults.bool(forKey: "mikoPet.showsSpeechBubble") }
         set { defaults.set(newValue, forKey: "mikoPet.showsSpeechBubble") }
     }
+    var videoPlaybackTempo: VideoPlaybackTempo {
+        get { defaults.string(forKey: Key.videoPlaybackTempo).flatMap(VideoPlaybackTempo.init(rawValue:)) ?? .lively }
+        set { defaults.set(newValue.rawValue, forKey: Key.videoPlaybackTempo) }
+    }
 
     private enum Key {
+        static let videoPlaybackTempo = "mikoPet.videoPlaybackTempo"
         static let displayMode = "mikoPet.displayMode"
         static let sizePreset = "mikoPet.sizePreset"
         static let language = "mikoPet.language"

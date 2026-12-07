@@ -75,6 +75,88 @@ struct VideoRevisionTests {
         try #require(condition(), Comment(rawValue: message()))
     }
 
+    @Test(arguments: [false, true])
+    func playbackSpeedMenuChangesLoopRateAndHiddenResume(_ useClipOverride: Bool) async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var manifest = try await pack(in: root)
+        manifest.slots.loops["idle"] = ["idle-a.mov"]
+        if useClipOverride { manifest.playbackRates = .init(clips: ["idle-a.mov": 1.8]) }
+        let lively = useClipOverride ? 1.8 : 1.15
+        let brisk = useClipOverride ? 2.12 : 1.3
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        #expect(scene.prefs.videoPlaybackTempo == .lively)
+        scene.app.installVideo(root, manifest: manifest, persist: false)
+        let view = try #require(scene.view.video)
+        try await eventually("Idle starts playing") { view.isPlaybackActive }
+        let layer = try #require(layers(view).last)
+        let player = try #require(layer.player as? AVQueuePlayer)
+        #expect(player.rate == Float(lively) && player.defaultRate == Float(lively))
+        var callbacks: [VideoPlaybackCommand] = []
+        let onLoop = view.onLoopCompleted
+        view.onLoopCompleted = { command in
+            callbacks.append(command)
+            onLoop?(command)
+        }
+        try await eventually("Lively rate survives two loop boundaries") { view.loopCount >= 2 && callbacks.count >= 2 }
+        #expect(player.rate == Float(lively) && callbacks.last == view.activeCommand)
+
+        for language in [AppLanguage.zhHans, .en] {
+            scene.prefs.language = language
+            let menu = NSMenu()
+            scene.app.menuNeedsUpdate(menu)
+            let chinese = language == .zhHans
+            let speed = try #require(menu.item(withTitle: chinese ? "动作速度" : "Playback speed")?.submenu)
+            #expect(speed.items.map(\.title) == (chinese ? ["原速 (1.0×)", "灵动（推荐）", "轻快"] : ["Original (1.0×)", "Lively (Recommended)", "Brisk"]))
+            #expect(speed.items.map { $0.representedObject as? String } == VideoPlaybackTempo.allCases.map(\.rawValue))
+            #expect(speed.items.map(\.state) == [.off, .on, .off])
+            if !chinese { speed.performActionForItem(at: 2) }
+        }
+        #expect(PetPreferences(defaults: scene.defaults).videoPlaybackTempo == .brisk)
+        #expect(layers(view).last === layer && layer.player === player && player.rate == Float(brisk) && player.defaultRate == Float(brisk))
+        let loops = view.loopCount
+        callbacks.removeAll()
+        try await eventually("Brisk rate survives two more boundaries") { view.loopCount >= loops + 2 && callbacks.count >= 2 }
+        #expect(player.rate == Float(brisk) && callbacks.allSatisfy { $0 == view.activeCommand && $0.playbackRate == brisk })
+
+        view.setVisible(false)
+        scene.app.setVideoPlaybackTempo(.lively)
+        #expect(player.rate == 0 && player.defaultRate == Float(lively) && !view.isPlaybackActive)
+        view.setVisible(true)
+        #expect(layers(view).last === layer && player.rate == Float(lively))
+    }
+
+    @Test func tempoChangeRetiresHoverAndFollowsPendingClipWhileHidden() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var manifest = try await pack(in: root)
+        manifest.slots.loops["idle"] = ["idle-a.mov"]
+        let scene = try M10Desktop()
+        defer { scene.close() }
+        scene.prefs.videoPlaybackTempo = .brisk
+        scene.app.installVideo(root, manifest: manifest, persist: false)
+        let view = try #require(scene.view.video)
+        try await eventually("Idle starts at the saved speed") { self.layers(view).last?.player?.rate == 1.3 }
+        let idle = try #require(layers(view).last)
+        scene.view.onVideoZoneHover?(.head)
+        try await eventually("Hover is ready") { self.layers(view).contains { $0 !== idle && $0.isReadyForDisplay } }
+        let hover = try #require(layers(view).first { $0 !== idle })
+        scene.app.setVideoPlaybackTempo(.original)
+        #expect(hover.superlayer == nil && idle.player?.rate == 1)
+        scene.view.onVideoClick?(.head)
+        scene.app.setVideoPlaybackTempo(.lively)
+        let pending = try #require(layers(view).last)
+        #expect(pending !== idle && pending.player?.defaultRate == 1.45 && pending.player?.rate == 0 && idle.player?.rate == 1)
+        view.setVisible(false)
+        scene.app.setVideoPlaybackTempo(.brisk)
+        #expect(!view.isPlaybackActive && idle.player?.rate == 0)
+        view.setVisible(true)
+        try await eventually("Deferred click plays at the latest speed") {
+            view.activeCommand?.clipPath == "wave.mov" && self.layers(view).last?.player?.rate == 1.7
+        }
+    }
+
     @Test func oldLayerSurvivesCrossfadeMidpoint() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -157,8 +239,9 @@ struct VideoRevisionTests {
         let outgoing = try #require(layers(view).last)
         var finished: [VideoPlaybackCommand?] = []
         let finish = view.onFinished
-        view.onFinished = {
-            finish?($0)
+        view.onFinished = { command in
+            #expect(command == view.activeCommand && command.playbackRate == 1.7)
+            finish?(command)
             finished.append(view.activeCommand)
         }
         scene.view.onVideoClick?(.head)
@@ -169,6 +252,13 @@ struct VideoRevisionTests {
         }
         let prepared = try #require(layers(view).first { $0 !== outgoing && clip($0)?.lastPathComponent == expected && $0.opacity == 0 })
         let wave = try #require(layers(view).first { $0 !== prepared && clip($0)?.lastPathComponent == "wave.mov" })
+        #expect(wave.player?.rate == 1.45)
+        let successorPlayer = try #require(prepared.player)
+        #expect(successorPlayer.defaultRate == (base == .working ? 1.3 : 1.15))
+        scene.app.setVideoPlaybackTempo(.brisk)
+        let returnRate: Float = base == .working ? 1.5 : 1.3
+        #expect(layers(view).last === wave && wave.player?.rate == 1.7 && view.activeCommand?.clipPath == "wave.mov")
+        #expect(prepared.player === successorPlayer && successorPlayer.defaultRate == returnRate && successorPlayer.rate == 0)
         try await eventually("One-shot finished") { finished.count == 1 }
         #expect(finished[0]?.clipPath == expected && finished[0]?.reason == base,
                 "base=\(base.rawValue) expected=\(expected) finished=\(finished[0]?.clipPath ?? "nil") active=\(view.activeCommand?.clipPath ?? "nil") preparedReady=\(prepared.isReadyForDisplay) outputs=\(prepared.player?.currentItem?.outputs.count ?? -1) slots=\(view.slotCount)")
@@ -180,6 +270,7 @@ struct VideoRevisionTests {
             #expect(spare.opacity == 0 && clip(spare)?.lastPathComponent == view.successor?()?.clipPath)
         }
         #expect(layers(view).last === prepared && view.activeCommand == finished[0])
+        #expect(successorPlayer.rate == returnRate)
         print("Return from clickWave, base=\(base.rawValue), preloaded=\(expected), committed=\(finished[0]?.clipPath ?? "nil"), completions=\(finished.count)")
     }
 
@@ -204,15 +295,18 @@ struct VideoRevisionTests {
         try await eventually("Held drag settled") { view.activeCommand?.reason == .dragged && !view.isSwayActive && view.slotCount == 1 }
         let player = try #require(layers(view).first?.player)
         let count = view.loopCount
+        scene.app.setVideoPlaybackTempo(.brisk)
+        #expect(player.defaultRate == 1.5)
         #expect(player.rate == 0 && !view.isPlaybackActive && scene.app.frameTimer == nil)
         try await Task.sleep(for: .milliseconds(1200))
         #expect(view.loopCount == count && player.rate == 0)
         print("Settled drag (\(delta.dx),\(delta.dy)): player rate=\(player.rate), additional loops=\(view.loopCount - count)")
         move()
-        #expect(player.rate > 0 && view.isPlaybackActive && view.isSwayActive)
+        #expect(player.rate == 1.5 && view.isPlaybackActive && view.isSwayActive)
         try await eventually("Held drag settled again") { !view.isSwayActive && player.rate == 0 }
         scene.app.handleDragEnded(finalOrigin: origin, precomputedDockResolution: (.notRunning, scene.screens, .notRunning))
         try await eventually("Release resumes animation") { view.activeCommand?.reason != .dragged && view.isPlaybackActive }
+        #expect(layers(view).last?.player?.rate == 1.3)
     }
 
     @Test(arguments: [true, false])
@@ -309,6 +403,22 @@ struct VideoRevisionTests {
         #expect(try Data(contentsOf: manifest) == before && Data(contentsOf: external) == original)
         #expect(try fm.destinationOfSymbolicLink(atPath: report.path) == external.path)
         #expect(!fm.fileExists(atPath: root.appendingPathComponent("clips/cheer.mov").path))
+    }
+
+    @Test func incrementalImportPreservesPlaybackRates() async throws {
+        let dir = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let root = dir.appendingPathComponent("pack")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        var manifest = try await pack(in: root, frames: 3)
+        let rates = VideoPlaybackRates(transitions: 1.7, slots: ["clickWave": 1.4], clips: ["idle-a.mov": 1.16])
+        manifest.playbackRates = rates
+        try JSONEncoder().encode(manifest).write(to: root.appendingPathComponent("manifest.json"))
+        let source = dir.appendingPathComponent("cheer.mov")
+        try FileManager.default.linkItem(at: root.appendingPathComponent("wave.mov"), to: source)
+        try await VideoPackLibrary.importClip(source, to: root)
+        let updated = try VideoPackManifest.load(in: root)
+        #expect(updated.playbackRates == rates && updated.slots.oneShots["cheer"] == ["clips/cheer.mov"])
     }
 }
 

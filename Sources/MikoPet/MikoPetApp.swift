@@ -1935,7 +1935,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         videoRoot = root
         sessionVideoPackURL = root
         preparedReturn = nil
-        videoDirector = VideoDirectorEngine(manifest: manifest, seed: .random(in: 0...UInt64.max))
+        videoDirector = VideoDirectorEngine(manifest: manifest, seed: .random(in: 0...UInt64.max), tempo: preferences.videoPlaybackTempo)
         lastVideoActivity = nil
         petView.installVideo(video)
         if persist { preferences.videoPackPath = root.path; preferences.rendererBackend = .videoAlpha }
@@ -1967,6 +1967,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let bubble = commandItem(chinese ? "显示互动气泡" : "Show speech bubbles", #selector(toggleBubbles))
         bubble.state = preferences.showsSpeechBubble ? .on : .off
         menu.addItem(bubble)
+        guard petView?.video != nil else { return }
+        let speed = NSMenu(title: chinese ? "动作速度" : "Playback speed")
+        for tempo in VideoPlaybackTempo.allCases {
+            let title = switch tempo {
+            case .original: chinese ? "原速 (1.0×)" : "Original (1.0×)"
+            case .lively: chinese ? "灵动（推荐）" : "Lively (Recommended)"
+            case .brisk: chinese ? "轻快" : "Brisk"
+            }
+            let item = commandItem(title, #selector(selectVideoPlaybackTempo(_:)))
+            item.representedObject = tempo.rawValue
+            item.state = preferences.videoPlaybackTempo == tempo ? .on : .off
+            speed.addItem(item)
+        }
+        menu.addItem(withTitle: speed.title, action: nil, keyEquivalent: "").submenu = speed
+    }
+
+    @objc private func selectVideoPlaybackTempo(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let tempo = VideoPlaybackTempo(rawValue: raw) else { return }
+        setVideoPlaybackTempo(tempo)
+    }
+
+    func setVideoPlaybackTempo(_ tempo: VideoPlaybackTempo) {
+        preferences.videoPlaybackTempo = tempo
+        preparedReturn = nil
+        if let updated = videoDirector?.setTempo(tempo) { petView?.video?.updateActiveCommand(updated) }
     }
 
     @objc private func toggleBubbles() {

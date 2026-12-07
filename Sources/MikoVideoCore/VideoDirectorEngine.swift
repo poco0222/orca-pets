@@ -7,11 +7,14 @@ public struct VideoPlaybackCommand: Equatable, Sendable {
     public let shouldLoop: Bool
     public let crossfadeMs: Int
     public let reason: VideoSlot
+    public let playbackRate: Double
 }
 
 public struct VideoDirectorEngine: Sendable {
     private enum Phase { case intro, loop, outro, single }
     private let slots: VideoSlots
+    private let playbackRates: VideoPlaybackRates?
+    public private(set) var tempo: VideoPlaybackTempo
     private var random: UInt64
     private var recent: [VideoSlot: [String]] = [:]
     private var relay: VideoRelay?
@@ -28,9 +31,39 @@ public struct VideoDirectorEngine: Sendable {
 
     public var isPlayingOneShot: Bool { phase == .single && command != nil }
 
-    public init(manifest: VideoPackManifest, seed: UInt64) {
+    public init(manifest: VideoPackManifest, seed: UInt64, tempo: VideoPlaybackTempo = .lively) {
         slots = manifest.slots
+        playbackRates = manifest.playbackRates
+        self.tempo = tempo
         random = seed
+    }
+
+    @discardableResult
+    public mutating func setTempo(_ newTempo: VideoPlaybackTempo) -> VideoPlaybackCommand? {
+        tempo = newTempo
+        guard let current = command else { return nil }
+        command = VideoPlaybackCommand(speechCue: current.speechCue, clipPath: current.clipPath, shouldLoop: current.shouldLoop,
+                                       crossfadeMs: current.crossfadeMs, reason: current.reason,
+                                       playbackRate: resolvedRate(path: current.clipPath, phase: phase, slot: current.reason))
+        return command
+    }
+
+    private func resolvedRate(path: String, phase: Phase, slot: VideoSlot) -> Double {
+        guard tempo != .original else { return 1 }
+        let brisk = tempo == .brisk
+        let isTransition = phase == .intro || phase == .outro || (phase == .single && slot == .sleeping)
+        if let base = playbackRates?.clips[path] ?? (isTransition ? playbackRates?.transitions : nil) ?? playbackRates?.slots[slot.rawValue] {
+            guard brisk else { return base }
+            let range = VideoPlaybackRates.validRange
+            return min(range.upperBound, max(range.lowerBound, (base * 1.18 * 100).rounded() / 100))
+        }
+        if isTransition { return brisk ? 1.9 : 1.6 }
+        switch slot {
+        case .clickWave, .pokeBody, .touchTail, .cheer: return brisk ? 1.7 : 1.45
+        case .sleeping: return brisk ? 1.1 : 1
+        case .idle, .idleVignette: return brisk ? 1.3 : 1.15
+        case .working, .petted, .pouting, .dragged, .review, .failed, .waiting: return brisk ? 1.5 : 1.3
+        }
     }
 
     public mutating func request(_ slot: VideoSlot, interrupt: Bool = false, restart: Bool = false,
@@ -168,7 +201,8 @@ public struct VideoDirectorEngine: Sendable {
         completedLoops = 0
         if phase == .loop && slot == .idle { idleThreshold = path == slots.loops["idle"]?.first ? 2 + draw(3) : 1 }
         let cue: VideoPlaybackCommand.SpeechCue = rotatingIdle ? .silent : (phase == .single ? .action : .slotChange)
-        let next = VideoPlaybackCommand(speechCue: cue, clipPath: path, shouldLoop: phase == .loop, crossfadeMs: fade, reason: slot)
+        let next = VideoPlaybackCommand(speechCue: cue, clipPath: path, shouldLoop: phase == .loop, crossfadeMs: fade,
+                                        reason: slot, playbackRate: resolvedRate(path: path, phase: phase, slot: slot))
         command = next
         return next
     }

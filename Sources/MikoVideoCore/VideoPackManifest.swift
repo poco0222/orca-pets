@@ -13,6 +13,45 @@ public enum VideoSlot: String, CaseIterable, Sendable {
     public var loops: Bool { self == .idle || self == .dragged }
 }
 
+public enum VideoPlaybackTempo: String, CaseIterable, Codable, Equatable, Sendable {
+    case original, lively, brisk
+}
+
+public struct VideoPlaybackRates: Codable, Equatable, Sendable {
+    public static let validRange: ClosedRange<Double> = 0.25...4.0
+    public var transitions: Double?
+    public var slots: [String: Double]
+    public var clips: [String: Double]
+
+    public init(transitions: Double? = nil, slots: [String: Double] = [:], clips: [String: Double] = [:]) {
+        self.transitions = transitions
+        self.slots = slots
+        self.clips = clips
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        transitions = try c.decodeIfPresent(Double.self, forKey: .transitions)
+        slots = try c.decodeIfPresent([String: Double].self, forKey: .slots) ?? [:]
+        clips = try c.decodeIfPresent([String: Double].self, forKey: .clips) ?? [:]
+    }
+
+    public func validate(validPaths: Set<String>) throws {
+        func validateRate(_ rate: Double, for key: String) throws {
+            guard rate.isFinite, Self.validRange.contains(rate) else { throw VideoError("Invalid playback rate for \(key)") }
+        }
+        if let transitions { try validateRate(transitions, for: "transitions") }
+        for (slot, rate) in slots {
+            guard VideoSlot(rawValue: slot) != nil else { throw VideoError("Unknown playback rate slot: \(slot)") }
+            try validateRate(rate, for: slot)
+        }
+        for (path, rate) in clips {
+            guard validPaths.contains(path) else { throw VideoError("Undeclared playback rate clip: \(path)") }
+            try validateRate(rate, for: path)
+        }
+    }
+}
+
 public struct VideoRelay: Codable, Equatable, Sendable {
     public var start: String?
     public var loop: String
@@ -61,6 +100,7 @@ public struct VideoPackManifest: Codable, Sendable {
     public var canvasWidth = 512, canvasHeight = 512
     public var footBaselineY = 0.90, standingHeightRatio = 0.74
     public var referenceAnchor: VideoReferenceAnchor?
+    public var playbackRates: VideoPlaybackRates?
     public var hitZones = VideoHitZones()
     public var slots = VideoSlots()
     public init(name: String) { self.name = name }
@@ -74,6 +114,7 @@ public struct VideoPackManifest: Codable, Sendable {
         footBaselineY = try c.decodeIfPresent(Double.self, forKey: .footBaselineY) ?? 0.9
         standingHeightRatio = try c.decodeIfPresent(Double.self, forKey: .standingHeightRatio) ?? 0.74
         referenceAnchor = try c.decodeIfPresent(VideoReferenceAnchor.self, forKey: .referenceAnchor)
+        playbackRates = try c.decodeIfPresent(VideoPlaybackRates.self, forKey: .playbackRates)
         hitZones = try c.decodeIfPresent(VideoHitZones.self, forKey: .hitZones) ?? .init()
         slots = try c.decode(VideoSlots.self, forKey: .slots)
     }
@@ -86,6 +127,7 @@ public struct VideoPackManifest: Codable, Sendable {
 
     public func validate() throws {
         try referenceAnchor?.validate()
+        try playbackRates?.validate(validPaths: Set(paths))
         guard version == 1, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               (1...4096).contains(canvasWidth), (1...4096).contains(canvasHeight),
               footBaselineY > 0, footBaselineY <= 1, standingHeightRatio > 0, standingHeightRatio <= footBaselineY,
