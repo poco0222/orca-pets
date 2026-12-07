@@ -149,7 +149,8 @@ struct CompanionJournalTests {
         let scene = try VideoTestDesktop(mode: .dockToOrca, lastPresence: lastVisit)
         defer { scene.close() }
         let app = scene.app, prefs = scene.prefs
-        let model = try #require(app.settingsController(on: nil)?.model)
+        let settings = try #require(app.settingsController(on: nil))
+        let model = settings.model
         let savedOrigin = CGPoint(x: 306, y: 300)
         prefs.desktopOrigin = savedOrigin
         let item = try #require(model.snapshot.catalog?.items.first)
@@ -157,7 +158,8 @@ struct CompanionJournalTests {
         model.send(.preview(item))
         #expect(model.snapshot.preview == item && scene.app.currentAnimation == .idle)
         #expect(scene.panel.frame.origin == origin && prefs.companionJournal == .init())
-        model.send(.endPreview)
+        settings.selectPage(.general)
+        #expect(model.snapshot.preview == nil && settings.preview.video.slotCount == 0)
         #expect(prefs.lastVisibleTimestamp == lastVisit.timeIntervalSince1970)
         prefs.displayMode = .alwaysOnDesktop
         scene.refresh()
@@ -190,7 +192,8 @@ struct CompanionJournalTests {
         let scene = try VideoTestDesktop()
         defer { scene.close() }
         try provokePouting(in: scene)
-        scene.panel.cursor = CGPoint(x: 189.0 / 3, y: 128 - 131.0 / 3)
+        let bounds = scene.view.bounds
+        scene.panel.cursor = CGPoint(x: bounds.width * (189.0 / 384.0), y: bounds.height * (1 - 131.0 / 384.0))
         try await waitForVideo { scene.view.video?.zone(at: scene.panel.cursor) == .head }
         scene.view.refreshHeadHover()
         scene.clock.now += 2

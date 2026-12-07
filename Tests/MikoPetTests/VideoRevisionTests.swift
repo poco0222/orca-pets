@@ -678,7 +678,7 @@ extension VideoRevisionTests {
         let items = VideoPreviewCatalog(slots: m.slots).items
         for path in ["drinking-tea.mov","sneak-snack.mov","idle-ear-play.mov"] {
             settings.model.send(.preview(try #require(items.first { $0.path == path })))
-            let preview = try #require(settings.preview)
+            let preview = settings.preview
             try await eventually("Selected variant displayed") { preview.video.activeCommand?.clipPath == path }
             #expect(scene.view.video === view && scene.app.currentAnimation == .idle)
         }

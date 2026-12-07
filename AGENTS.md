@@ -17,7 +17,7 @@
    - 严禁解码、记录、缓存或持久化任何敏感内容（`prompt`、`toolInput`、`lastAssistantMessage`、`conversationName`、`preview`、`comment`、窗口标题、控件子树、按键字符/keycode）。
 2. **渲染管线与低唤醒纪律**：
    - 采用原生 `HEVC-with-Alpha` 双槽透明视频引擎（`MikoVideo` / `MikoVideoCore`）与内置 `Assets/VideoPack/`，不做实时骨骼拼装，不引入外部 `ffmpeg` 依赖。
-   - 隐藏、锁屏、系统休眠、单次动作停末帧、拖拽停稳，以及独立动作预览窗口关闭/隐藏/最小化时，须保持零活跃播放器与零多余后台定时唤醒；独立预览窗口绝不干扰主宠动作、位置、Orca 同步、L1/L2 增强与陪伴手账。
+   - 隐藏、锁屏、系统休眠、单次动作停末帧、拖拽停稳，以及设置内嵌动作预览切离页面或设置窗口关闭/隐藏/最小化时，须保持零活跃播放器与零多余后台定时唤醒；内嵌动作预览绝不干扰主宠动作、位置、Orca 同步、L1/L2 增强与陪伴手账。
    - 连续短窗口严格使用单调时钟（`ProcessInfo.processInfo.systemUptime`），跨重启自然日/阔别时长使用墙钟与本地日历。
 3. **可测性、包兼容与签名保护**：
    - `MikoPetCore` 与 `MikoVideoCore` 核心决策、解析与预览状态机保持纯值类型，时钟与随机数种子可注入，保证 `swift test -Xswiftc -warnings-as-errors` 100% 确定性可重放。

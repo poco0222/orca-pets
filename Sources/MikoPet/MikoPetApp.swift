@@ -74,7 +74,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var placementSource: PetPlacementSource = .hidden
     private var isPanelVisible: Bool { placementSource != .hidden }
     private var settingsWindow: SettingsWindowController?
-    private var lastPreviewFrame: CGRect?
     private var lastSettingsFrame: CGRect?
     private var wasOrcaFrontmost = false
     private var lastTrackedOrcaPID: Int32?
@@ -84,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var isRefreshingPlacement = false
     private var inputMonitoringSettingsFallbackHint = false
     private var accessibilitySettingsFallbackHint = false
+    private let isSettingsWindowUnoccluded: @MainActor (NSWindow) -> Bool
 
     init(preferences: PetPreferences = PetPreferences(), orcaTracker: OrcaWindowTracker = OrcaWindowTracker(),
          orcaPoller: OrcaStatePoller = .init(), keyboardDriver: any KeyboardTapDriver = CGEventTapKeyboardDriver(),
@@ -94,7 +94,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
              packaged: Bundle.main.bundleURL.pathExtension == "app",
              searchFrom: [URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
                           URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()]),
-         monotonicNow: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+         monotonicNow: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         isSettingsWindowUnoccluded: @escaping @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }) {
         self.resolver = resolver
         self.orcaTracker = orcaTracker
         self.orcaPoller = orcaPoller
@@ -102,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         accessibilityController = AccessibilityTrackingController(driver: accessibilityDriver)
         self.idleEngine = idleEngine
         self.monotonicNow = monotonicNow
+        self.isSettingsWindowUnoccluded = isSettingsWindowUnoccluded
         self.preferences = preferences
     }
 
@@ -1191,12 +1193,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidResignActive(_ notification: Notification) { settingsWindow?.focusChanged() }
 
     private func makeSettingsSnapshot() -> SettingsSnapshot {
-        SettingsSnapshot(strings: currentStrings, language: preferences.language, mode: preferences.displayMode,
+        SettingsSnapshot(strings: currentStrings, appearance: preferences.appAppearance, language: preferences.language, mode: preferences.displayMode,
                          size: preferences.sizePreset, manuallyHidden: manuallyHidden,
                          scope: preferences.agentScope,
                          syncPaused: preferences.isOrcaSyncPaused, syncStatus: syncStatus,
                          baseState: stateController.baseState, displayedState: stateController.currentAnimation,
-                         catalog: installedPack.map { VideoPreviewCatalog(slots: $0.manifest.slots) }, preview: settingsWindow?.preview?.state.item,
+                         catalog: installedPack.map { VideoPreviewCatalog(slots: $0.manifest.slots) }, preview: settingsWindow?.preview.state?.item,
                          packName: installedPack?.manifest.name, packPath: installedPack?.root.path,
                          packSource: installedPack?.source, packError: assetErrorDescription,
                          canRestore: preferences.videoPackPath != nil || launchVideoPack != nil,
@@ -1221,15 +1223,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func settingsController(on screen: NSScreen?) -> SettingsWindowController? {
         if let settingsWindow { return settingsWindow }
         let model = SettingsViewModel(snapshot: makeSettingsSnapshot()) { [weak self] command in self?.performSettingsCommand(command) }
-        let controller = SettingsWindowController(model: model, screen: screen, previousFrame: lastSettingsFrame)
-        controller.previewFrame = lastPreviewFrame
+        let controller = SettingsWindowController(model: model, pack: installedPack,
+                                                  suspended: orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep,
+                                                  screen: screen, previousFrame: lastSettingsFrame,
+                                                  isWindowUnoccluded: isSettingsWindowUnoccluded)
         controller.onFocus = { [weak self] in
             self?.keyboardController.refreshPermissionStatus()
             self?.accessibilityController.refreshPermissionStatus()
         }
         controller.onPreviewChanged = { [weak self] in self?.updateSettingsWindow() }
-        controller.onClose = { [weak self, weak controller] frame in
-            self?.lastPreviewFrame = controller?.previewFrame
+        controller.onClose = { [weak self] frame in
             self?.lastSettingsFrame = frame
             self?.settingsWindow = nil
         }
@@ -1294,6 +1297,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         case let .size(preset): if preferences.sizePreset != preset { setSizePreset(preset) }
         case .resetPosition: resetPosition()
+        case let .appearance(appearance):
+            preferences.appAppearance = appearance
         case let .language(language):
             preferences.language = language
             installApplicationCommands()
@@ -1318,7 +1323,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .retryKeyboard: keyboardController.retryAfterUnavailable()
         case let .preview(item):
             if let pack = installedPack { settingsWindow?.showPreview(item, pack: pack, suspended: orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep) }
-        case .endPreview: settingsWindow?.closePreview()
         case .choosePack: chooseVideoPack()
         case .importClip: chooseVideoFile()
         case .restorePack:
@@ -1554,7 +1558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 installedPack = nil
                 videoDirector = nil
                 petView?.installVideo(nil)
-                settingsWindow?.closePreview()
+                settingsWindow?.replacePreviewPack(nil)
                 refreshPlacementAndVisibility()
                 updateSettingsWindow()
             }

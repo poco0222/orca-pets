@@ -22,6 +22,7 @@ final class PetPreferences {
         static let videoPlaybackTempo = "mikoPet.videoPlaybackTempo"
         static let displayMode = "mikoPet.displayMode"
         static let sizePreset = "mikoPet.sizePreset"
+        static let appAppearance = "mikoPet.appAppearance"
         static let language = "mikoPet.language"
         static let agentScope = "mikoPet.agentScope"
         static let isOrcaSyncPaused = "mikoPet.isOrcaSyncPaused"
@@ -60,10 +61,24 @@ final class PetPreferences {
     var sizePreset: PetSizePreset {
         get {
             let raw = defaults.integer(forKey: Key.sizePreset)
-            return PetSizePreset(rawValue: raw) ?? .medium
+            return PetSizePreset(rawValue: raw) ?? .extraLarge
         }
         set {
             defaults.set(newValue.rawValue, forKey: Key.sizePreset)
+        }
+    }
+
+    var appAppearance: AppAppearance {
+        get {
+            guard let raw = defaults.string(forKey: Key.appAppearance),
+                  let selected = AppAppearance(rawValue: raw)
+            else {
+                return .system
+            }
+            return selected
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Key.appAppearance)
         }
     }
 

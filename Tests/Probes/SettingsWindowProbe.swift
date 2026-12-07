@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import MikoPetCore
 import SwiftUI
 import MikoVideoCore
@@ -8,15 +9,25 @@ import MikoVideoCore
 @main @MainActor
 struct SettingsWindowProbe {
     static func main() throws {
-        NSApplication.shared.setActivationPolicy(.prohibited)
+        NSApplication.shared.setActivationPolicy(.accessory)
+        NSApp.finishLaunching()
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
         let manifest = try VideoPackManifest.load(in: root)
         let pack = ResolvedVideoPack(root: root, source: .bundled, manifest: manifest)
         let items = VideoPreviewCatalog(slots: manifest.slots)
         let item = items.items.first { $0.slot == .idle }!
+        func settle(_ seconds: Double = 0.2) {
+            let end = Date(timeIntervalSinceNow: seconds)
+            while Date() < end {
+                if let event = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.02), inMode: .default, dequeue: true) {
+                    NSApp.sendEvent(event)
+                }
+                NSApp.updateWindows()
+            }
+        }
         func settings() -> SettingsWindowController {
             let model = SettingsViewModel(snapshot: snapshot(catalog: items)) { _ in }
-            return SettingsWindowController(model: model, screen: NSScreen.main, previousFrame: nil)
+            return SettingsWindowController(model: model, pack: pack, suspended: false, screen: NSScreen.main, previousFrame: nil)
         }
         let controller = settings()
         guard let window = controller.window, let split = window.contentViewController as? NSSplitViewController else {
@@ -24,7 +35,13 @@ struct SettingsWindowProbe {
         }
         var closed = false
         controller.onClose = { _ in closed = true }
+        window.level = .floating
+        window.orderFrontRegardless()
         window.contentView?.layoutSubtreeIfNeeded()
+        settle(0.1)
+        precondition(controller.preview.video.slotCount == 0 && !controller.preview.isActive)
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 860, height: 540)
+        precondition(window.frame.size == CGSize(width: min(860, visible.width), height: min(540, visible.height)))
         let sidebar = split.splitViewItems[0].viewController.view
         let detail = split.splitViewItems[1].viewController.view
         guard let list = descendant(in: sidebar, matching: { $0 is NSTableView }),
@@ -67,50 +84,111 @@ struct SettingsWindowProbe {
             for language in [ResolvedLanguage.zhHans, .en] {
                 let state = snapshot(catalog: items, language: language)
                 controller.update(state)
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+                settle(0.06)
                 precondition(host.rootView.page == page && table.selectedRow == row)
                 precondition(window.title == state.strings[page.title] && window.frame == initialFrame)
                 print("row=\(row) language=\(language.rawValue) title=\(window.title)")
             }
-        }
-        for close in [false, true] {
-            controller.showPreview(item, pack: pack, suspended: false)
-            let preview = controller.preview!, stage = preview.window!
-            precondition((window.screen ?? NSScreen.main)!.visibleFrame.contains(stage.frame))
-            for backdrop in PreviewBackdrop.allCases {
-                preview.setBackdrop(backdrop)
-                precondition(stage.isOpaque == (backdrop != .transparent))
-                precondition(stage.backgroundColor!.alphaComponent == (backdrop == .transparent ? 0 : 1))
-                if backdrop != .transparent {
-                    let white = stage.backgroundColor!.usingColorSpace(.deviceRGB)!.redComponent
-                    precondition(backdrop == .light ? white > 0.9 : white < 0.2)
+            if page == .animations {
+                let deadline = Date(timeIntervalSinceNow: 5)
+                while !controller.preview.video.isPlaybackActive && Date() < deadline { settle(0.04) }
+                window.contentView?.layoutSubtreeIfNeeded()
+                let usableWidth = detail.bounds.width - detail.safeAreaInsets.left - detail.safeAreaInsets.right
+                let videoFrame = controller.preview.video.convert(controller.preview.video.bounds, to: nil)
+                let windowBounds = CGRect(origin: .zero, size: window.frame.size)
+                precondition(controller.preview.video.isPlaybackActive && controller.preview.video.superview != nil)
+                precondition(windowBounds.insetBy(dx: -0.5, dy: -0.5).contains(videoFrame))
+                if usableWidth >= 620 {
+                    precondition(videoFrame.width >= 200 && abs(videoFrame.width - videoFrame.height) <= 2)
+                    precondition(videoFrame.minX >= detail.safeAreaInsets.left + usableWidth / 2 - 10)
                 }
+                print("Animations page auto-started integrated preview: active=true usableWidth=\(usableWidth) video=\(videoFrame)")
+            } else {
+                precondition(controller.preview.video.slotCount == 0 && !controller.preview.isActive)
             }
-            let deadline = Date(timeIntervalSinceNow: 5)
-            while !preview.video.isPlaybackActive && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
-            precondition(preview.video.isPlaybackActive)
-            key(stage, close: close)
-            precondition(controller.preview == nil && preview.video.slotCount == 0 && !closed)
-            print("Preview \(close ? "Command-W" : "Escape"): closed, slots=0; settings preserved; backgrounds and placement passed")
         }
+
+        // Occlusion cover/uncover pause & resume check.
+        let cover = NSWindow(contentRect: window.frame.insetBy(dx: -36, dy: -36), styleMask: .borderless, backing: .buffered, defer: false)
+        cover.isReleasedWhenClosed = false
+        cover.isOpaque = true
+        cover.backgroundColor = .windowBackgroundColor
+        cover.hasShadow = false
+        cover.level = .floating
+        cover.order(.above, relativeTo: window.windowNumber)
+        settle(0.5)
+        precondition(!window.occlusionState.contains(.visible))
+        precondition(!controller.preview.video.isPlaybackActive)
+        let coveredPlayer = controller.preview.video.layer?.sublayers?.first?.sublayers?.compactMap { ($0 as? AVPlayerLayer)?.player }.first
+        let pausedTime = coveredPlayer?.currentTime()
+        precondition(coveredPlayer?.rate == 0)
+        settle(0.35)
+        precondition(!controller.preview.video.isPlaybackActive && coveredPlayer?.rate == 0 && coveredPlayer?.currentTime() == pausedTime)
+        print("Occlusion cover paused playback: rate=0 mediaTimeFrozen=true")
+        cover.orderOut(nil)
+        settle(0.4)
+        precondition(window.occlusionState.contains(.visible) && controller.preview.video.isPlaybackActive)
+        cover.close()
+        print("Occlusion uncover resumed playback: active=true")
+
+        // Narrow & boundary width clipping check in English.
+        controller.update(snapshot(catalog: items, language: .en))
+        for width in [860, 816, 740, 720, 690, 580, 450, 860] {
+            var frame = window.frame
+            frame.size.width = CGFloat(width)
+            window.setFrame(frame, display: false)
+            settle(0.18)
+            let windowBounds = CGRect(origin: .zero, size: window.frame.size)
+            let videoRect = controller.preview.video.convert(controller.preview.video.bounds, to: nil)
+            precondition(windowBounds.insetBy(dx: -0.5, dy: -0.5).contains(videoRect), "Video clipped at width \(width): \(videoRect)")
+            guard let control = descendant(in: detail, matching: { $0 is NSSegmentedControl }) as? NSSegmentedControl else {
+                fatalError("Missing speed segmented control at width \(width)")
+            }
+            let controlRect = control.convert(control.bounds, to: nil)
+            precondition(windowBounds.insetBy(dx: -0.5, dy: -0.5).contains(controlRect), "Speed control clipped at width \(width): \(controlRect)")
+            let usable = detail.bounds.width - detail.safeAreaInsets.left - detail.safeAreaInsets.right
+            print("Width \(width) (usable=\(usable)): segments=\(controlRect) video=\(videoRect)")
+        }
+
+        for appearance in [AppAppearance.light, .dark, .system] {
+            controller.update(snapshot(catalog: items, appearance: appearance))
+            settle(0.08)
+            switch appearance {
+            case .light:
+                precondition(window.appearance?.name == .aqua && window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua)
+            case .dark:
+                precondition(window.appearance?.name == .darkAqua && window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+            case .system:
+                precondition(window.appearance == nil)
+            }
+            print("Appearance \(appearance.rawValue): verified")
+        }
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        settle(0.08)
+        precondition(controller.currentPage == .general && controller.preview.video.slotCount == 0 && !controller.preview.isActive)
+        print("Leaving Animations unloaded preview: slots=0")
+
         for index in 0..<4 {
             let next = settings(), w = next.window!
+            w.level = .floating
+            w.orderFrontRegardless()
             w.contentView?.layoutSubtreeIfNeeded()
             let split = w.contentViewController as! NSSplitViewController
             let side = split.splitViewItems[0].viewController.view, detail = split.splitViewItems[1].viewController.view
+            next.showPreview(item, pack: pack, suspended: false)
+            w.contentView?.layoutSubtreeIfNeeded()
             let targets: [NSResponder] = [w, descendant(in: side, matching: { $0 is NSTableView })!,
                                           detail, descendant(in: detail, matching: { $0 is NSScroller })!]
-            next.showPreview(item, pack: pack, suspended: false)
-            let video = next.preview!.video
+            let video = next.preview.video
             var didClose = false
             next.onClose = { _ in didClose = true }
             precondition(w.makeFirstResponder(targets[index]) && w.firstResponder === targets[index])
             key(w, close: true)
-            precondition(didClose && next.preview == nil && video.slotCount == 0)
-            print("Settings Command-W: \(type(of: targets[index])) closed both windows, slots=0")
+            precondition(didClose && !next.preview.isActive && video.slotCount == 0)
+            print("Settings Command-W: \(type(of: targets[index])) closed window, slots=0")
         }
         window.close()
-        precondition(closed)
+        precondition(closed && controller.preview.video.slotCount == 0)
     }
 
     private static func descendant(in view: NSView, matching: (NSView) -> Bool) -> NSView? {
@@ -121,8 +199,9 @@ struct SettingsWindowProbe {
         return nil
     }
 
-    private static func snapshot(catalog: VideoPreviewCatalog, language: ResolvedLanguage = .en) -> SettingsSnapshot {
-        SettingsSnapshot(strings: AppStrings(language: language), language: .system, mode: .dockToOrca, size: .medium,
+    private static func snapshot(catalog: VideoPreviewCatalog, language: ResolvedLanguage = .en,
+                                 appearance: AppAppearance = .system) -> SettingsSnapshot {
+        SettingsSnapshot(strings: AppStrings(language: language), appearance: appearance, language: .system, mode: .dockToOrca, size: .extraLarge,
                          manuallyHidden: false, scope: .allWorkspaces, syncPaused: false,
                          syncStatus: .paused, baseState: .idle, displayedState: .idle, catalog: catalog, preview: nil, packName: "Miko", packPath: nil,
                          packSource: .bundled, packError: nil, canRestore: false, tempo: .lively, bubbles: true,

@@ -68,7 +68,7 @@ struct M9LandingPlacementTests {
         beginDrag()
         app.handleDragEnded(finalOrigin: panel.frame.origin, precomputedDockResolution: moved)
         let right = panel.frame.maxX
-        prefs.sizePreset = .extraLarge
+        prefs.sizePreset = .medium
         app.refreshPlacementAndVisibility(precomputedDockResolution: moved)
         #expect(panel.frame.width == prefs.sizePreset.points && panel.frame.maxX == right)
         let savedOffset = prefs.orcaDockOffset

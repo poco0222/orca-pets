@@ -1,9 +1,12 @@
+import AppKit
 import SwiftUI
 import MikoPetCore
 import MikoVideoCore
+import MikoVideo
 
 struct SettingsSnapshot: Equatable {
     let strings: AppStrings
+    let appearance: AppAppearance
     let language: AppLanguage
     let mode: DisplayMode
     let size: PetSizePreset
@@ -37,17 +40,18 @@ struct SettingsSnapshot: Equatable {
 }
 
 enum SettingsCommand {
-    case showMiko(Bool), mode(DisplayMode), size(PetSizePreset), resetPosition, language(AppLanguage)
+    case showMiko(Bool), mode(DisplayMode), size(PetSizePreset), resetPosition, appearance(AppAppearance), language(AppLanguage)
     case sync(Bool), scope(AgentScope), keyboard(Bool), accessibility(Bool)
     case requestKeyboard, keyboardSettings, checkKeyboard, retryKeyboard
     case requestAX, axSettings, checkAX
     case audioHint(Bool), clearGreetingHistory, recordJournal(Bool), clearJournal
-    case preview(VideoPreviewItem), endPreview, choosePack, importClip, restorePack, tempo(VideoPlaybackTempo), bubbles(Bool)
+    case preview(VideoPreviewItem), choosePack, importClip, restorePack, tempo(VideoPlaybackTempo), bubbles(Bool)
 }
 
 @MainActor
 final class SettingsViewModel: ObservableObject {
     @Published private(set) var snapshot: SettingsSnapshot
+    @Published var selectedPage: SettingsPage = .general
     let send: (SettingsCommand) -> Void
 
     init(snapshot: SettingsSnapshot, send: @escaping (SettingsCommand) -> Void) {
@@ -86,22 +90,13 @@ struct SettingsSidebar: View {
     @ObservedObject var model: SettingsViewModel
     let thumbnail: NSImage?
     let onSelect: (SettingsPage) -> Void
-    // Use the State type explicitly to keep sidebar selection local across snapshot updates.
-    private var selection = State<SettingsPage>(initialValue: .general)
-
-    init(model: SettingsViewModel, thumbnail: NSImage?, onSelect: @escaping (SettingsPage) -> Void) {
-        self.model = model
-        self.thumbnail = thumbnail
-        self.onSelect = onSelect
-    }
 
     var body: some View {
         let state = model.snapshot
         List(selection: Binding<SettingsPage?>(
-            get: { selection.wrappedValue },
+            get: { model.selectedPage },
             set: { page in
-                guard let page, page != selection.wrappedValue else { return }
-                selection.wrappedValue = page
+                guard let page, page != model.selectedPage else { return }
                 onSelect(page)
             }
         )) {
@@ -135,22 +130,62 @@ struct SettingsSidebar: View {
     }
 }
 
+private struct VideoPreviewStageView: NSViewRepresentable {
+    let video: VideoPetView
+
+    func makeNSView(context: Context) -> NSView {
+        let container = NSView()
+        container.wantsLayer = true
+        attach(to: container)
+        return container
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if video.superview !== nsView { attach(to: nsView) }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: ()) {
+        for subview in nsView.subviews where subview is VideoPetView {
+            subview.removeFromSuperview()
+        }
+    }
+
+    private func attach(to container: NSView) {
+        video.removeFromSuperview()
+        video.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(video)
+        NSLayoutConstraint.activate([
+            video.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            video.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            video.topAnchor.constraint(equalTo: container.topAnchor),
+            video.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+    }
+}
+
 struct SettingsDetail: View {
     @ObservedObject var model: SettingsViewModel
+    @ObservedObject var preview: ActionPreviewController
     let page: SettingsPage
     private var state: SettingsSnapshot { model.snapshot }
     private var strings: AppStrings { state.strings }
 
     var body: some View {
-        Form {
-            switch page {
-            case .general: general
-            case .orca: orca
-            case .privacy: privacy
-            case .animations: animations
+        Group {
+            if page == .animations {
+                animations
+            } else {
+                Form {
+                    switch page {
+                    case .general: general
+                    case .orca: orca
+                    case .privacy: privacy
+                    case .animations: EmptyView()
+                    }
+                }
+                .formStyle(.grouped)
             }
         }
-        .formStyle(.grouped)
         .toggleStyle(.switch)
         .id(page)
         .environment(\.locale, Locale(identifier: strings.language.rawValue))
@@ -158,6 +193,14 @@ struct SettingsDetail: View {
 
     private func binding<T>(_ value: T, _ command: @escaping (T) -> SettingsCommand) -> Binding<T> {
         Binding(get: { value }, set: { model.send(command($0)) })
+    }
+
+    private var speedPicker: some View {
+        Picker(strings[.speed], selection: binding(state.tempo, SettingsCommand.tempo)) {
+            Text(strings[.original]).tag(VideoPlaybackTempo.original)
+            Text(strings[.lively]).tag(VideoPlaybackTempo.lively)
+            Text(strings[.brisk]).tag(VideoPlaybackTempo.brisk)
+        }.pickerStyle(.segmented)
     }
 
     @ViewBuilder private var general: some View {
@@ -178,12 +221,20 @@ struct SettingsDetail: View {
         } header: { Text(strings[.appearance]) } footer: {
             Text(strings[.modeHelp])
         }
-        Section(strings[.videoPack]) {
-            Picker(strings[.speed], selection: binding(state.tempo, SettingsCommand.tempo)) {
-                Text(strings[.original]).tag(VideoPlaybackTempo.original)
-                Text(strings[.lively]).tag(VideoPlaybackTempo.lively)
-                Text(strings[.brisk]).tag(VideoPlaybackTempo.brisk)
+        Section(strings[.interface]) {
+            Picker(strings[.appearanceMode], selection: binding(state.appearance, SettingsCommand.appearance)) {
+                ForEach(AppAppearance.allCases, id: \.self) { appearance in
+                    Text(strings.appearanceOptionTitle(appearance)).tag(appearance)
+                }
+            }.pickerStyle(.segmented)
+            Picker(strings[.language], selection: binding(state.language, SettingsCommand.language)) {
+                ForEach(AppLanguage.allCases, id: \.self) { language in
+                    Text(strings.languageOptionTitle(language)).tag(language)
+                }
             }
+        }
+        Section(strings[.videoPack]) {
+            speedPicker
             Toggle(strings[.bubbles], isOn: binding(state.bubbles, SettingsCommand.bubbles))
             if let name = state.packName {
                 LabeledContent(name, value: strings[state.packSource == .cliOverride ? .sessionPack : state.packSource == .customExternal ? .external : .builtin])
@@ -194,13 +245,6 @@ struct SettingsDetail: View {
                 Button(strings[.choosePack]) { model.send(.choosePack) }
                 Button(strings[.importClip]) { model.send(.importClip) }
                 if state.canRestore { Button(strings[.restorePack]) { model.send(.restorePack) } }
-            }
-        }
-        Section(strings.languageMenuTitle) {
-            Picker(strings[.language], selection: binding(state.language, SettingsCommand.language)) {
-                ForEach(AppLanguage.allCases, id: \.self) { language in
-                    Text(strings.languageOptionTitle(language)).tag(language)
-                }
             }
         }
         Section {
@@ -320,33 +364,176 @@ struct SettingsDetail: View {
     }
 
     @ViewBuilder private var animations: some View {
-        Section {
-            if let items = state.catalog?.items, let first = items.first(where: { $0.slot == .idle }) ?? items.first {
-                Text(state.preview.map { strings[.previewing] + " · " + $0.name(chinese: strings.language == .zhHans) } ?? strings[.closed])
-                Button(strings[state.preview == nil ? .openPreview : .endPreview]) {
-                    model.send(state.preview == nil ? .preview(first) : .endPreview)
-                }
-            } else {
-                Text(state.packError ?? strings[.noPack])
-                Button(strings[.choosePack]) { model.send(.choosePack) }
-            }
-        } header: { Text(strings[.current]) } footer: { Text(strings[.previewHelp]) }
-        ForEach(VideoPreviewGroup.allCases, id: \.self) { group in
-            let items = state.catalog?.items.filter { $0.group == group } ?? []
-            if !items.isEmpty {
-                Section(strings[group == .work ? .work : group == .interaction ? .interaction : .companion]) {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 6) {
-                        ForEach(items) { item in
-                            let button = Button { model.send(.preview(item)) } label: {
-                                Text(item.name(chinese: strings.language == .zhHans)).frame(maxWidth: .infinity)
+        if let items = state.catalog?.items, !items.isEmpty {
+            VStack(spacing: 0) {
+                Divider()
+                GeometryReader { geometry in
+                    if geometry.size.width >= 620 {
+                        HStack(spacing: 0) {
+                            ScrollView {
+                                actionGroupsStack(items)
+                                    .padding(.horizontal, 18)
+                                    .padding(.vertical, 14)
                             }
-                            if item.id == state.preview?.id {
-                                button.buttonStyle(.borderedProminent).accessibilityAddTraits(.isSelected)
-                            } else { button.buttonStyle(.bordered) }
+                            .frame(width: max(260, floor(geometry.size.width * 0.46)))
+                            Divider()
+                            previewStagePanel(compact: false)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    } else {
+                        ScrollView {
+                            VStack(spacing: 12) {
+                                previewStagePanel(compact: true)
+                                actionGroupsStack(items)
+                                    .padding(.horizontal, 16)
+                                    .padding(.bottom, 16)
+                            }
                         }
                     }
                 }
             }
+        } else {
+            Form {
+                Section(strings[.current]) {
+                    Text(state.packError ?? strings[.noPack])
+                    Button(strings[.choosePack]) { model.send(.choosePack) }
+                }
+            }
+            .formStyle(.grouped)
         }
+    }
+
+    private func groupTitle(_ group: VideoPreviewGroup) -> String {
+        strings[group == .work ? .work : group == .interaction ? .interaction : .companion]
+    }
+
+    private func phaseText(_ phase: VideoPreviewPlaybackState.Phase) -> SettingsText {
+        switch phase {
+        case .intro: .intro
+        case .looping: .looping
+        case .single: .single
+        case .outro: .outro
+        case .finished: .finished
+        }
+    }
+
+    @ViewBuilder private func actionButton(_ item: VideoPreviewItem) -> some View {
+        let selected = item.id == (preview.state?.item.id ?? state.preview?.id)
+        let button = Button { model.send(.preview(item)) } label: {
+            Text(item.name(chinese: strings.language == .zhHans))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity)
+        }
+        if selected {
+            button.buttonStyle(.borderedProminent).accessibilityAddTraits(.isSelected)
+        } else {
+            button.buttonStyle(.bordered)
+        }
+    }
+
+    private func actionGroupsStack(_ items: [VideoPreviewItem]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(VideoPreviewGroup.allCases, id: \.self) { group in
+                let groupItems = items.filter { $0.group == group }
+                if !groupItems.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(groupTitle(group))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 4)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+                            ForEach(groupItems) { item in actionButton(item) }
+                        }
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(.quinary)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.75)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func previewStagePanel(compact: Bool) -> some View {
+        let stageSize: CGFloat = compact ? 200 : 256
+        return VStack(spacing: 12) {
+            if !compact { Spacer(minLength: 0) }
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(.quinary)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 1)
+                VideoPreviewStageView(video: preview.video)
+                    .padding(10)
+            }
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: stageSize, maxHeight: stageSize)
+
+            if let playback = preview.state {
+                VStack(spacing: 3) {
+                    Text(playback.item.name(chinese: strings.language == .zhHans))
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("\(strings[phaseText(playback.phase)]) · \(URL(fileURLWithPath: playback.command.clipPath).lastPathComponent)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(playback.command.clipPath)
+                }
+                .frame(maxWidth: 304)
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    Text(strings[.speed])
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    speedPicker
+                        .labelsHidden()
+                        .fixedSize()
+                }
+                VStack(spacing: 6) {
+                    Text(strings[.speed])
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    speedPicker
+                        .labelsHidden()
+                        .fixedSize()
+                }
+            }
+            .frame(maxWidth: 320)
+
+            HStack(spacing: 8) {
+                Button(strings[.replay]) { preview.restart() }
+                    .buttonStyle(.bordered)
+                    .disabled(preview.state == nil)
+                if preview.state?.canEnd == true {
+                    Button(strings[.demoEnd]) { preview.playEnding() }
+                        .buttonStyle(.bordered)
+                }
+            }
+
+            Text(strings[.previewHelp])
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 304)
+            if !compact { Spacer(minLength: 0) }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
     }
 }

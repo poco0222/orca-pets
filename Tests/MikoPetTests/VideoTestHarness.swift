@@ -24,8 +24,10 @@ final class VideoTestTracker: OrcaWindowTracker {
 @MainActor
 final class VideoTestDesktop {
     final class Clock { var now = 0.0 }
+    final class OcclusionState { var isOccluded = false }
     let tracker = VideoTestTracker()
     let clock = Clock()
+    let settingsOcclusion = OcclusionState()
     let app: AppDelegate
     let prefs: PetPreferences
     let panel = VideoTestPanel(contentRect: CGRect(x: 0, y: 0, width: 128, height: 128))
@@ -44,7 +46,9 @@ final class VideoTestDesktop {
         prefs.displayMode = mode
         prefs.recordVisiblePresence(at: lastPresence)
         let clock = self.clock
-        app = AppDelegate(preferences: prefs, orcaTracker: tracker, idleEngine: engine, monotonicNow: { clock.now })
+        let occlusion = self.settingsOcclusion
+        app = AppDelegate(preferences: prefs, orcaTracker: tracker, idleEngine: engine, monotonicNow: { clock.now },
+                          isSettingsWindowUnoccluded: { _ in !occlusion.isOccluded })
         screens = tracker.currentScreens()
         app.setupPetPanel(panel: panel)
         app.installVideo(pack, manifest: try VideoPackManifest.load(in: pack), persist: false, source: .devAssets)
