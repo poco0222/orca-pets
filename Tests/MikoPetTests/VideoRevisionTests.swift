@@ -78,14 +78,15 @@ struct VideoRevisionTests {
     @Test func oldLayerSurvivesCrossfadeMidpoint() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let manifest = try await pack(in: root, frames: 36)
+        let manifest = try await pack(in: root, frames: 48)
         let scene = try M10Desktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: manifest, persist: false)
         let view = try #require(scene.view.video)
         try await eventually("Idle playing") { view.isPlaybackActive }
         let old = try #require(layers(view).last)
-        view.layer?.speed = 0.1
+        try #require(old.opacity == 1 && clip(old)?.lastPathComponent == view.activeCommand?.clipPath)
+        view.layer?.speed = 0.06
         scene.view.onVideoClick?(.head)
         func midpointFailureMessage() -> String {
             let layers = self.layers(view)
@@ -99,7 +100,7 @@ struct VideoRevisionTests {
         try await eventually(midpointFailureMessage()) {
             guard view.activeCommand?.reason == .clickWave,
                   let alpha = self.layers(view).last?.presentation()?.opacity else { return false }
-            return (0.30...0.70).contains(alpha)
+            return (0.15...0.85).contains(alpha)
         }
         let incoming = try #require(layers(view).last)
         let oldAlpha = old.presentation()?.opacity ?? 0

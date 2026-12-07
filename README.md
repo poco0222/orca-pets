@@ -13,7 +13,7 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
   - 无外部 `ffmpeg` 依赖：基于 `AVFoundation` / `VideoToolbox` 原生实现 `--ingest-video`、`--ingest-batch`、`--verify-video-pack`、`--render-video-preview` 离线 CLI（支持 `--reference-clip` 与 `--strict-quality`）；支持按首帧四边中位数估计幕布色、洋红幕四边洪泛 + 全局内部封闭高置信孔洞剔除（面积 ≥ 12 px）、自适应宽度柔边与小面积悬浮半透明道具反混合去溢色（保护薄荷绿卫衣、翡翠瞳、橙发、白袜与浅粉腮红）、基于 `idle` 脚底与躯干中心的整包统一缩放锚点、显式 `PremultipliedAlpha + BT.709` HEVC-with-Alpha 编码、`IngestReport` 内部/边缘残留统计与严格质检门槛、防软链接越界校验与 128 pt 深浅底审片导出。
 - **双渲染后端接入、精确语义映射与出片指南**（`Sources/MikoPet/{MikoPetApp,PetPanel,PetPreferences,OrcaWindowTracker}.swift`、`docs/miko-video-prompts.md`）：
   - 默认保持经典 2D 透明 HEIC 图集启动（旧 v1–v4 资产包零回归）；视频模式精确映射喝茶/偷吃/小动作/伸展与睡醒单次动作并在无走路素材时禁用窗口水平散步与贴边位移，单击/双击优先走短收尾、仅拖拽使用硬打断；支持 `--renderer video --video-pack <目录>` 临时启动、状态栏菜单切换与拖放导入。
-  - 全程严守 L0 零权限与隐私红线；实测完成 29 个套件 **235 项**严格零警告测试、多轮独立只读复核（含 `claude-vm` 两轮复核阻断全闭环）与全套 24 条 720p 洋红幕真实原片整包重建与严格质检，详录见 [docs/changes/video-alpha-chroma-and-liveliness.md](docs/changes/video-alpha-chroma-and-liveliness.md)、[docs/changes/miko-video-engine.md](docs/changes/miko-video-engine.md) 与 [docs/miko-video-prompts.md](docs/miko-video-prompts.md)。
+  - 全程严守 L0 零权限与隐私红线；实测完成 29 个套件 **236 项**严格零警告测试、多轮独立只读复核（含 `claude-vm` 两轮复核阻断全闭环）与全套 24 条 720p 洋红幕真实原片整包重建与严格质检，详录见 [docs/changes/video-alpha-chroma-and-liveliness.md](docs/changes/video-alpha-chroma-and-liveliness.md)、[docs/changes/miko-video-engine.md](docs/changes/miko-video-engine.md) 与 [docs/miko-video-prompts.md](docs/miko-video-prompts.md)。
 
 ### 动画资产重塑 · 全 31 态（932 帧）`master-v3-3q` 统一收官（Batch 1–4）
 

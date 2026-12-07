@@ -200,16 +200,21 @@ struct ChromaFrame {
         }
         flood(&mask, queue: &queue)
         for p in 0..<count {
-            if mask[p] != 2 { bg[p] = 0 }
+            if mask[p] != 2 {
+                bg[p] = 0
+                if key == .green || key == .blue {
+                    let i = p*4, b = Int(bytes[i]), g = Int(bytes[i+1]), r = Int(bytes[i+2])
+                    let pure = key == .green ? max(r, b) * 100 <= 35 * g : max(r, g) * 100 <= 35 * b
+                    if pure && key.excess(b: b, g: g, r: r) >= 130 { holes[p] = 1 }
+                }
+            }
             if bg[p] == 2 { holes[p] = 0 }
         }
-        if key == .magenta {
-            for p in 0..<count where holes[p] == 1 {
-                queue.removeAll(keepingCapacity: true)
-                holes[p] = 2; queue.append(Int32(p))
-                flood(&holes, queue: &queue)
-                if queue.count >= 12 { for pixel in queue { bg[Int(pixel)] = 2 } }
-            }
+        for p in 0..<count where holes[p] == 1 {
+            queue.removeAll(keepingCapacity: true)
+            holes[p] = 2; queue.append(Int32(p))
+            flood(&holes, queue: &queue)
+            if queue.count >= 12 { for pixel in queue { bg[Int(pixel)] = 2 } }
         }
         let radius = max(4, Int((Double(width)*0.006).rounded()))
         var edge = dilated(&bg, size: vImagePixelCount(2*radius+1))

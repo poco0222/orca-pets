@@ -77,6 +77,41 @@ struct VideoChromaIngestorTests {
         #expect(abs(try norm.primaryAnchor().bottom - 512 * 0.9) <= 2)
     }
 
+    @Test(arguments: [VideoKey.green, .blue])
+    func sealedScreenBetweenShoes(_ key: VideoKey) throws {
+        let reference = try MikoVideoFixture.source(.alpha)
+        var frame = try MikoVideoFixture.source(key)
+        // Close the thin exit between the shoes, as a compressed frame can do.
+        for x in 165...185 {
+            let i = (344 * frame.width + x) * 4
+            frame.bytes.replaceSubrange(i..<i+4, with: [80, 80, 80, 255])
+        }
+        frame.matte(key: key, trimCorners: false)
+        var screenPixels = 0, residual = 0, softEdges = 0, spill = 0
+        for y in 295..<344 {
+            for x in 165...185 {
+                let i = (y * frame.width + x) * 4
+                if reference.bytes[i+3] == 0 {
+                    screenPixels += 1
+                    if frame.bytes[i+3] != 0 { residual += 1 }
+                }
+                if (1..<255).contains(frame.bytes[i+3]) {
+                    softEdges += 1
+                    let b = Int(frame.bytes[i]), g = Int(frame.bytes[i+1]), r = Int(frame.bytes[i+2])
+                    spill = max(spill, key == .green ? g - max(r, b) : b - max(r, g))
+                }
+            }
+        }
+        print("\(key.rawValue) sealed shoe gap: \(screenPixels) screen pixels, \(residual) residual, \(softEdges) soft edges, spill=\(spill)")
+        #expect(screenPixels >= 12 && residual == 0)
+        #expect(softEdges > 0 && spill == 0)
+        for (x, y) in [(184, 152), (166, 246)] {
+            let i = (y * frame.width + x) * 4
+            #expect(frame.bytes[i..<i+4] == reference.bytes[i..<i+4])
+            #expect(frame.bytes[i+3] == 255)
+        }
+    }
+
     @Test(arguments: [VideoKey.magenta, .green])
     func realMovieRoundTrip(_ key: VideoKey) async throws {
         let fm = FileManager.default
@@ -236,7 +271,8 @@ extension VideoChromaIngestorTests {
         try f.draw {
             $0.setFillColor(red: 0, green: 1, blue: 0, alpha: 1); $0.fill(CGRect(x: 0,y: 0,width: 128,height: 128))
             $0.setFillColor(gray: 0.7, alpha: 1); $0.fill(CGRect(x: 20,y: 16,width: 88,height: 96))
-            $0.setFillColor(red: 0, green: 1, blue: 0, alpha: 1); $0.fill(CGRect(x: 48,y: 48,width: 32,height: 32))
+            // Strong enough to fail inspection, below the purity required to remove a sealed hole.
+            $0.setFillColor(red: 0.45, green: 1, blue: 0.45, alpha: 1); $0.fill(CGRect(x: 48,y: 48,width: 32,height: 32))
         }
         try await writer.append(f, at: .zero)
         try await writer.finish(at: CMTime(value: 1,timescale: 12))
