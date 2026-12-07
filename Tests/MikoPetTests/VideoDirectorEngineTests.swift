@@ -4,6 +4,70 @@ import MikoVideoCore
 import Testing
 
 struct VideoDirectorEngineTests {
+    @Test(arguments: VideoPlaybackTempo.allCases)
+    func semanticPlaybackRates(_ tempo: VideoPlaybackTempo) {
+        func expected(_ lively: Double, _ brisk: Double) -> Double {
+            switch tempo { case .original: 1; case .lively: lively; case .brisk: brisk }
+        }
+        var m = videoTestManifest()
+        m.slots.loops["idle"] = ["idle-ear-play.mov"]
+        m.slots.relays["sleeping"] = [.init(start: "sleep-start.mov", loop: "sleep-loop.mov", end: "sleep-end.mov")]
+        var engine = VideoDirectorEngine(manifest: m, seed: 1, tempo: tempo)
+        for slot: VideoSlot in [.clickWave, .pokeBody, .touchTail, .cheer] {
+            #expect(engine.request(slot, interrupt: true)?.playbackRate == expected(1.45, 1.7))
+        }
+        for slot: VideoSlot in [.idle, .idleVignette] {
+            #expect(engine.request(slot, interrupt: true)?.playbackRate == expected(1.15, 1.3))
+        }
+        let stretch = VideoActivityRequest(animation: .stretching)
+        let stretching = engine.request(stretch.slot, interrupt: true, preferredClipHint: stretch.preferredClipHint, forceOneShot: stretch.forceOneShot)
+        #expect(stretching?.shouldLoop == false && stretching?.playbackRate == expected(1.15, 1.3))
+        for slot: VideoSlot in [.petted, .pouting, .dragged, .review, .failed, .waiting] {
+            #expect(engine.request(slot, interrupt: true)?.playbackRate == expected(1.3, 1.5))
+        }
+        let start = engine.request(.working, interrupt: true)
+        #expect(start?.clipPath == "work-start.mov" && start?.playbackRate == expected(1.6, 1.9))
+        let loop = engine.finished()
+        #expect(loop?.clipPath == "work-loop.mov" && loop?.playbackRate == expected(1.3, 1.5))
+        let end = engine.request(.sleeping)
+        #expect(end?.clipPath == "work-end.mov" && end?.playbackRate == expected(1.6, 1.9))
+        #expect(engine.finished()?.playbackRate == expected(1.6, 1.9))
+        #expect(engine.finished()?.playbackRate == expected(1, 1.1))
+        let startled = VideoActivityRequest(animation: .startled)
+        let wake = engine.request(startled.slot, preferredClipHint: startled.preferredClipHint, forceOneShot: startled.forceOneShot)
+        #expect(wake?.clipPath == "sleep-end.mov" && engine.isPlayingOneShot && wake?.playbackRate == expected(1.6, 1.9))
+    }
+
+    @Test func rateOverridePrecedenceScalingAndOriginalSpeed() {
+        var manifest = videoTestManifest()
+        manifest.playbackRates = .init(transitions: 2.35, slots: ["working": 1.6], clips: ["work-start.mov": 3.9])
+        for (tempo, rates): (VideoPlaybackTempo, [Double]) in [
+            (.original, [1, 1, 1, 1]), (.lively, [3.9, 1.6, 2.35, 1.45]), (.brisk, [4, 1.89, 2.77, 1.7])
+        ] {
+            var engine = VideoDirectorEngine(manifest: manifest, seed: 1, tempo: tempo)
+            let actual = [engine.request(.working), engine.finished(), engine.request(.clickWave), engine.finished()]
+            #expect(actual.compactMap { $0?.playbackRate } == rates)
+        }
+    }
+
+    @Test func tempoChangePreservesCommandAndLoopForecast() throws {
+        var manifest = videoTestManifest()
+        manifest.slots.loops["idle"] = ["idle.mov", "ear.mov"]
+        var engine = VideoDirectorEngine(manifest: manifest, seed: 1)
+        #expect(engine.tempo == .lively && engine.setTempo(.original) == nil)
+        let request = engine.request(.idle, preferredClipHint: "ear")
+        let before = try #require(request)
+        let forecast = try #require(engine.peekNextLoopCommand())
+        let updated = engine.setTempo(.brisk)
+        let after = try #require(updated)
+        #expect(engine.command == after && after.playbackRate == 1.3 && before.playbackRate == 1)
+        #expect(after.clipPath == before.clipPath && after.shouldLoop == before.shouldLoop && after.reason == before.reason)
+        #expect(after.speechCue == before.speechCue && after.crossfadeMs == before.crossfadeMs)
+        let next = try #require(engine.peekNextLoopCommand())
+        #expect(next.clipPath == forecast.clipPath && next.playbackRate == 1.3 && forecast.playbackRate == 1)
+        #expect(engine.loopCompleted() == next)
+    }
+
     @Test func relayUpdatesRequestedDuringOutroAndImmediateDrag() {
         var engine = VideoDirectorEngine(manifest: videoTestManifest(), seed: 24)
         #expect(engine.request(.idle)?.shouldLoop == true)
