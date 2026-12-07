@@ -550,14 +550,10 @@ extension OrcaAgentStateTests {
     }
 
     @Test func readingDuringComebackJumpImmediatelyHandsOffToIdleOrBasketWave() throws {
-        let manifest = try AssetResolver.loadAssets(overrideDirectory: URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Assets")).manifest
         for two in [false, true] {
             var tracker = try twoFailures()
             var director = PetDirector()
             var controller = PetStateController(baseState: tracker.currentState)
-            var animator = SpriteAnimator(manifest: manifest)
             func apply(_ unread: Bool, now: TimeInterval) throws {
                 let p = ["paneKey": "p", "state": "done"]
                 let rows = [tree("w", [p], unread: unread)] + (two ? [tree("B", unread: unread, sidebar: "done")] : [])
@@ -568,24 +564,21 @@ extension OrcaAgentStateTests {
                                              canStartSequence: true, now: now)
                 }
                 controller.setDirectorStep(director.currentStep)
-                controller.applyPresentation(to: &animator)
             }
             if two {
                 try observeWork([tree("w"), tree("B", unread: true, sidebar: "done")], at: 6,
                                 tracker: &tracker, director: &director)
                 controller.setBaseState(tracker.currentState)
-                controller.applyPresentation(to: &animator)
-                #expect(animator.state == .review && director.currentStep == nil)
+                #expect(controller.currentAnimation == .review && director.currentStep == nil)
             }
             try apply(true, now: 7.5)
             let comeback = try #require(director.currentStep)
-            for _ in 0..<10 { animator.advanceFrame() }
-            #expect(animator.state == .cheerJump && animator.frameIndex == 10)
+            #expect(controller.currentAnimation == .cheerJump)
             try apply(true, now: 8)
-            #expect(animator.state == .cheerJump && animator.frameIndex == 10)
+            #expect(controller.currentAnimation == .cheerJump)
             try apply(false, now: 8.1)
             #expect(controller.baseState == .idle && director.activeSequence == (two ? .unreadBasketCleared : nil))
-            #expect(animator.state == (two ? .waving : .idle))
+            #expect(controller.currentAnimation == (two ? .waving : .idle))
             controller.setDirectorStep(comeback)
             #expect(controller.directorStep == director.currentStep)
         }

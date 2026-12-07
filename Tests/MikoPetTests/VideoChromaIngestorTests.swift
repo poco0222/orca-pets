@@ -9,13 +9,16 @@ import Testing
 enum MikoVideoFixture {
     static let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-    static func source(_ key: VideoKey, index: Int = 0, count: Int = 7, side: Int = 384) throws -> ChromaFrame {
-        let url = repo.appendingPathComponent("Art/Sources/master-v3-3q/master-standing-3q.png")
-        let src = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
-        let image = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
+    private static let idleImage = Task {
+        let asset = AVURLAsset(url: repo.appendingPathComponent("Assets/VideoPack/clips/idle-breathe.mov"))
+        return try await AVAssetImageGenerator(asset: asset).image(at: .zero).image
+    }
+
+    static func source(_ key: VideoKey, index: Int = 0, count: Int = 7, side: Int = 384) async throws -> ChromaFrame {
+        let image = try await idleImage.value
         var frame = ChromaFrame(width: side, height: side)
         let phase = sin(Double(index) * 2 * .pi / Double(count-1))
-        let size = Double(side) * (0.93 + phase * 0.012)
+        let size = Double(side) * (1.0 + phase * 0.012)
         let rect = CGRect(x: (Double(side)-size)/2 + 3*phase, y: (Double(side)-size)/2 + 2*phase, width: size, height: size)
         try frame.draw { ctx in
             if key != .alpha {
@@ -30,7 +33,7 @@ enum MikoVideoFixture {
     static func write(_ url: URL, key: VideoKey, side: Int = 384, frames: Int = 7) async throws {
         let writer = try await MovieWriter(url: url, width: side, height: side, fps: 12, codec: key == .alpha ? .hevcWithAlpha : .h264)
         for index in 0..<frames {
-            let frame = try source(key, index: index, count: frames, side: side)
+            let frame = try await source(key, index: index, count: frames, side: side)
             try await writer.append(frame, at: CMTime(value: Int64(index), timescale: 12))
         }
         try await writer.finish(at: CMTime(value: Int64(frames), timescale: 12))
@@ -40,14 +43,14 @@ enum MikoVideoFixture {
 @Suite(.serialized)
 struct VideoChromaIngestorTests {
     @Test(arguments: [VideoKey.magenta, .green, .blue])
-    func protectedCostumeAndEyes(_ key: VideoKey) throws {
-        let ref = try MikoVideoFixture.source(.alpha)
-        var frame = try MikoVideoFixture.source(key)
+    func protectedCostumeAndEyes(_ key: VideoKey) async throws {
+        let ref = try await MikoVideoFixture.source(.alpha)
+        var frame = try await MikoVideoFixture.source(key)
         #expect(try frame.detectedKey() == key)
         frame.matte(key: key, trimCorners: false)
         #expect(frame.bytes[3] == 0)
         // All opaque source pixels in the eyes and hoodie, including the green-on-green contours.
-        for (xs, ys) in [(142..<194, 146..<164), (148..<191, 217..<257)] {
+        for (xs, ys) in [(142..<194, 157..<176), (148..<191, 217..<257)] {
             var green = 0
             for y in ys {
                 for x in xs {
@@ -61,7 +64,7 @@ struct VideoChromaIngestorTests {
             #expect(green > 8)
         }
         // An enclosed patch exactly equal to the screen must remain opaque.
-        var sealed = try MikoVideoFixture.source(key)
+        var sealed = try await MikoVideoFixture.source(key)
         let pixel = Array(sealed.bytes.prefix(4))
         let i = (230 * sealed.width + 165) * 4
         sealed.bytes.replaceSubrange(i..<i+4, with: pixel)
@@ -79,9 +82,9 @@ struct VideoChromaIngestorTests {
     }
 
     @Test(arguments: [VideoKey.green, .blue])
-    func sealedScreenBetweenShoes(_ key: VideoKey) throws {
-        let reference = try MikoVideoFixture.source(.alpha)
-        var frame = try MikoVideoFixture.source(key)
+    func sealedScreenBetweenShoes(_ key: VideoKey) async throws {
+        let reference = try await MikoVideoFixture.source(.alpha)
+        var frame = try await MikoVideoFixture.source(key)
         // Close the thin exit between the shoes, as a compressed frame can do.
         for x in 165...185 {
             let i = (344 * frame.width + x) * 4
@@ -106,7 +109,7 @@ struct VideoChromaIngestorTests {
         print("\(key.rawValue) sealed shoe gap: \(screenPixels) screen pixels, \(residual) residual, \(softEdges) soft edges, spill=\(spill)")
         #expect(screenPixels >= 12 && residual == 0)
         #expect(softEdges > 0 && spill == 0)
-        for (x, y) in [(184, 152), (166, 246)] {
+        for (x, y) in [(182, 169), (166, 249)] {
             let i = (y * frame.width + x) * 4
             #expect(frame.bytes[i..<i+4] == reference.bytes[i..<i+4])
             #expect(frame.bytes[i+3] == 255)
@@ -131,7 +134,7 @@ struct VideoChromaIngestorTests {
         #expect(report.key == key && report.inspection.hasAlpha && report.frames == 7 && report.clippedFrameCount == 0)
         // Inspect the encoded pixels on every frame, including the narrow gaps between the shoes and under the ponytail.
         let scan = try await VideoReader(out)
-        let anchor = try MikoVideoFixture.source(.alpha).primaryAnchor()
+        let anchor = try await MikoVideoFixture.source(.alpha).primaryAnchor()
         var index = 0
         while let sample = try await scan.next() {
             let pixels = sample.pixels
@@ -142,7 +145,7 @@ struct VideoChromaIngestorTests {
             }
             print("Decoded \(key.rawValue) frame \(index) strong screen-colored pixels=\(corePlatePixels)")
             #expect(corePlatePixels == 0)
-            let ref = try MikoVideoFixture.source(.alpha, index: index).normalized(anchor: anchor, width: 512, height: 512, baseline: 0.9, ratio: 0.74).frame
+            let ref = try await MikoVideoFixture.source(.alpha, index: index).normalized(anchor: anchor, width: 512, height: 512, baseline: 0.9, ratio: 0.74).frame
             for (feature, xs, ys) in [("eyes", 185..<258, 206..<239), ("hoodie", 176..<285, 286..<346)] {
                 var protected = 0, holes = 0
                 for y in ys {
@@ -162,12 +165,12 @@ struct VideoChromaIngestorTests {
         }
         let reader = try await VideoReader(out)
         let decoded = try #require(try await reader.next()?.pixels)
-        var original = try MikoVideoFixture.source(.alpha)
+        var original = try await MikoVideoFixture.source(.alpha)
         original = try original.normalized(anchor: anchor, width: 512, height: 512, baseline: 0.9, ratio: 0.74).frame
         let bottom = try decoded.primaryAnchor().bottom
         #expect(abs(bottom - 512 * 0.9) <= 2 && decoded.bytes[3] == 0)
         let scale = 512 * 0.74 / anchor.height
-        for (name, sourcePoint) in [("eye", CGPoint(x: 184, y: 152)), ("hoodie", CGPoint(x: 166, y: 246))] {
+        for (name, sourcePoint) in [("eye", CGPoint(x: 180, y: 170)), ("hoodie", CGPoint(x: 166, y: 249))] {
             let px = Int(256 + (sourcePoint.x - anchor.centerX) * scale)
             let py = Int(512 * 0.9 + (sourcePoint.y - anchor.bottom) * scale)
             let i = (py*512+px)*4

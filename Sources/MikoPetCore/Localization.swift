@@ -59,10 +59,7 @@ public struct AppStrings: Equatable, Sendable {
         }
     }
 
-    public func syncStatusTitle(_ status: OrcaSyncStatus, isPreview: Bool, isPaused: Bool) -> String {
-        if isPreview {
-            return pick(zh: "预览", en: "Preview")
-        }
+    public func syncStatusTitle(_ status: OrcaSyncStatus, isPaused: Bool) -> String {
         if isPaused {
             return pick(zh: "已暂停", en: "Paused")
         }
@@ -86,23 +83,13 @@ public struct AppStrings: Equatable, Sendable {
         switch state {
         case .idle:
             return pick(zh: "待机", en: "idle")
-        case .notice: return pick(zh: "起念察觉", en: "notice")
         case .workIntense: return pick(zh: "高频疾打", en: "work-intense")
-        case .landing: return pick(zh: "松手着陆", en: "landing")
         case .drowsySit: return pick(zh: "迷糊缓神", en: "drowsy-sit")
         case .pouting: return pick(zh: "背手赌气", en: "pouting")
         case .rainShelter: return pick(zh: "撑伞避雨", en: "rain-shelter")
         case .cheerJump: return pick(zh: "翻盘欢呼", en: "cheer-jump")
         case .tailGrooming: return pick(zh: "抱尾梳毛", en: "tail-grooming")
         case .sneakSnack: return pick(zh: "偷吃橡果糖", en: "sneak-snack")
-        case .edgePeekLeft: return pick(zh: "左屏边探头", en: "edge-peek-left")
-        case .edgePeekRight: return pick(zh: "右屏边探头", en: "edge-peek-right")
-        case .tiptoeLeft: return pick(zh: "向左轻步", en: "tiptoe-left")
-        case .tiptoeRight: return pick(zh: "向右轻步", en: "tiptoe-right")
-        case .runningRight:
-            return pick(zh: "向右散步", en: "running-right")
-        case .runningLeft:
-            return pick(zh: "向左散步", en: "running-left")
         case .jumping:
             return pick(zh: "跳跃", en: "jumping")
         case .waiting:
@@ -268,22 +255,51 @@ public struct AppStrings: Equatable, Sendable {
 }
 
 public enum SettingsText: CaseIterable, Sendable {
+    case videoPack, speed, original, lively, brisk, bubbles, choosePack, importClip, restorePack, builtin, external, sessionPack, noPack, closed, openPreview, replay, demoEnd, intro, looping, outro, single, finished, light, dark, transparent, backdrop, fallback, importInProgress
     case windowTitle, openSettings, closeWindow, endPreview, general, orca, privacy, animations, hidden
-    case appearance, mode, position, language, modeHelp, temporaryHelp, resetHelp
+    case appearance, mode, position, language, modeHelp
     case companionDays, headPats, completionsWitnessed, comebacksWitnessed, drinksShared, journalPrivacy
     case dailyContext, greetingHistory, audioHintHelp
     case sync, current, automaticSync, scope, syncHelp, privacyHelp, enableKeyboard, enableAX, status
     case request, systemSettings, checkAgain, keyboardHelp, axHelp, dockOnlyHelp
-    case hiddenHelp, previewHelp, autoHelp, previewing, following, work, interaction, companion
+    case previewHelp, previewing, work, interaction, companion
 }
 
 extension AppStrings {
     public subscript(_ text: SettingsText) -> String {
         switch text {
+        case .videoPack: pick(zh: "动作与视频包", en: "Actions & Video Pack")
+        case .speed: pick(zh: "动作速度", en: "Playback Speed")
+        case .original: pick(zh: "原速 (1.0×)", en: "Original (1.0×)")
+        case .lively: pick(zh: "灵动（推荐）", en: "Lively (Recommended)")
+        case .brisk: pick(zh: "轻快", en: "Brisk")
+        case .bubbles: pick(zh: "显示互动气泡", en: "Show speech bubbles")
+        case .choosePack: pick(zh: "选择视频包…", en: "Choose Video Pack…")
+        case .importClip: pick(zh: "导入视频…", en: "Import Video…")
+        case .restorePack: pick(zh: "恢复内置视频包", en: "Restore Built-in Pack")
+        case .builtin: pick(zh: "内置", en: "Built-in")
+        case .external: pick(zh: "外部视频包", en: "External pack")
+        case .sessionPack: pick(zh: "临时视频包", en: "Session pack")
+        case .noPack: pick(zh: "没有可用的视频包", en: "No video pack available")
+        case .closed: pick(zh: "未打开", en: "Closed")
+        case .openPreview: pick(zh: "打开预览窗口", en: "Open Preview Window")
+        case .replay: pick(zh: "重播", en: "Replay")
+        case .demoEnd: pick(zh: "演示收尾", en: "Play Ending")
+        case .intro: pick(zh: "入场中", en: "Intro")
+        case .looping: pick(zh: "循环中", en: "Looping")
+        case .outro: pick(zh: "收尾中", en: "Ending")
+        case .single: pick(zh: "单次播放中", en: "Playing once")
+        case .finished: pick(zh: "已播完", en: "Finished")
+        case .light: pick(zh: "浅色", en: "Light")
+        case .dark: pick(zh: "深色", en: "Dark")
+        case .transparent: pick(zh: "透明", en: "Transparent")
+        case .backdrop: pick(zh: "舞台背景", en: "Stage background")
+        case .importInProgress: pick(zh: "视频包正在导入中，请稍候。", en: "An import is already updating this video pack.")
+        case .fallback: pick(zh: "外部视频包加载失败，已回退", en: "External pack unavailable. Using fallback")
         case .windowTitle: pick(zh: "MikoPet 设置", en: "MikoPet Settings")
         case .openSettings: pick(zh: "设置…", en: "Settings…")
         case .closeWindow: pick(zh: "关闭窗口", en: "Close Window")
-        case .endPreview: pick(zh: "结束预览", en: "End Preview")
+        case .endPreview: pick(zh: "关闭预览窗口", en: "Close Preview Window")
         case .general: pick(zh: "常规外观", en: "General")
         case .orca: pick(zh: "Orca 联动", en: "Orca Sync")
         case .privacy: pick(zh: "隐私与增强", en: "Privacy & Enhancements")
@@ -294,13 +310,11 @@ extension AppStrings {
         case .position: pick(zh: "位置", en: "Position")
         case .language: pick(zh: "界面语言", en: "Interface Language")
         case .modeHelp: pick(zh: "全桌面常驻会在各桌面显示 Miko。吸附模式仅在 Orca 位于前台且有可见窗口时显示。", en: "Desktop mode shows Miko across desktops. Dock mode follows a visible Orca window while Orca is in front.")
-        case .temporaryHelp: pick(zh: "当前正在设置窗口旁临时展示，返回 Orca 后恢复吸附。", en: "Miko is beside Settings for now. Docking resumes when you return to Orca.")
-        case .resetHelp: pick(zh: "在吸附模式下，重置后的位置将在返回 Orca 后应用。", en: "In Dock mode, resetting position takes effect when you return to Orca.")
         case .sync: pick(zh: "同步状态", en: "Sync Status")
         case .current: pick(zh: "当前状态", en: "Current Status")
         case .automaticSync: pick(zh: "自动同步 Orca 状态", en: "Sync Orca Status Automatically")
         case .scope: pick(zh: "监听范围", en: "Workspace Scope")
-        case .syncHelp: pick(zh: "仅使用本地工作区的状态元数据，不读取对话、提示词或代码。隐藏、锁屏、休眠及预览期间暂停采样。", en: "Only approved local workspace status metadata is used. Conversations, prompts, and code stay private. Sampling pauses while Miko is hidden, during lock or sleep, and during previews.")
+        case .syncHelp: pick(zh: "仅使用本地工作区的状态元数据，不读取对话、提示词或代码。隐藏、锁屏及休眠期间暂停采样。", en: "Only approved local workspace status metadata is used. Conversations, prompts, and code stay private. Sampling pauses while Miko is hidden, the screen is locked, or the Mac is asleep.")
         case .companionDays: pick(zh: "陪伴天数", en: "Days together")
         case .headPats: pick(zh: "被摸头次数", en: "Head pats")
         case .completionsWitnessed: pick(zh: "见证完成稿", en: "Completions witnessed")
@@ -322,14 +336,11 @@ extension AppStrings {
         case .keyboardHelp: pick(zh: "仅在 Orca 前台感知敲击节拍，不读取字符或键码，密码等安全输入期间暂停。", en: "Only keystroke timing is used while Orca is in front. Characters and key codes are never read. Monitoring pauses during secure input.")
         case .axHelp: pick(zh: "仅使用 Orca 窗口的位置与大小，不读取窗口标题或控件子树。", en: "Only Orca window geometry is used. Window titles and control hierarchies are never read.")
         case .dockOnlyHelp: pick(zh: "仅在“仅 Orca 前台吸附”模式下生效。", en: "This enhancement is available in Dock to Orca mode only.")
-        case .hiddenHelp: pick(zh: "Miko 当前已隐藏，显示后即可预览动作。", en: "Miko is hidden. Show Miko to preview an animation.")
-        case .previewHelp: pick(zh: "预览期间暂停 Orca 状态切换，关闭设置窗口会自动结束预览。", en: "Orca state changes pause during a preview. Closing Settings ends the preview.")
-        case .autoHelp: pick(zh: "点击下方动作即可在 Miko 上预览，设置窗口会保持打开。", en: "Choose an animation to play it on Miko while Settings stays open.")
+        case .previewHelp: pick(zh: "在独立窗口中试看动作，不影响桌面上的 Miko 与 Orca 同步。", en: "Try actions in a separate window while desktop Miko and Orca sync continue.")
         case .previewing: pick(zh: "正在预览", en: "Previewing")
-        case .following: pick(zh: "自动跟随", en: "Automatic")
         case .work: pick(zh: "工作与状态", en: "Work & Status")
-        case .interaction: pick(zh: "互动反馈", en: "Interactions")
-        case .companion: pick(zh: "日常陪伴", en: "Companion Activities")
+        case .interaction: pick(zh: "互动与情绪", en: "Interactions & Emotions")
+        case .companion: pick(zh: "日常与待机", en: "Daily & Idle")
         }
     }
 }

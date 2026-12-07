@@ -2,7 +2,7 @@ import Foundation
 
 /// Only a normal placement can drive Orca sampling, keyboard sync, or autonomous activities.
 public enum PetPlacementSource: Equatable, Sendable {
-    case hidden, normal, temporaryBesideSettings
+    case hidden, normal
 
     public var allowsRuntimeActivity: Bool { self == .normal }
 }
@@ -15,24 +15,14 @@ extension IdleCompanionEngine {
     }
 }
 
-public struct SettingsWindowAnchor: Equatable, Sendable {
-    public let window: CGRect
-    public let screen: CGRect
-
-    public init?(window: CGRect, screen: CGRect, appActive: Bool, windowKey: Bool,
-                 visible: Bool, onActiveSpace: Bool) {
-        guard appActive, windowKey, visible, onActiveSpace, !screen.isEmpty else { return nil }
-        self.window = window
-        self.screen = screen
-    }
-
-    public func petFrame(size: CGSize) -> CGRect {
+public enum PreviewWindowPlacement {
+    public static func initialFrame(beside window: CGRect, size: CGSize, in screen: CGRect) -> CGRect {
         let width = min(size.width, screen.width), height = min(size.height, screen.height)
         let left = window.minX - screen.minX, right = screen.maxX - window.maxX
-        let gap: CGFloat = 8
+        let gap: CGFloat = 12
         let maxX = screen.maxX - width, maxY = screen.maxY - height
         if max(left, right) >= width + gap {
-            let x = right >= left ? window.maxX + gap : window.minX - gap - width
+            let x = right >= width + gap ? window.maxX + gap : window.minX - gap - width
             return CGRect(x: min(maxX, max(screen.minX, x)),
                           y: min(maxY, max(screen.minY, window.midY - height / 2)),
                           width: width, height: height)
@@ -56,7 +46,7 @@ public struct SettingsPresentation: Equatable, Sendable {
     public static func resolve(mode: DisplayMode, manuallyHidden: Bool, suspended: Bool,
                                assetsAvailable: Bool, petSize: CGSize, savedDesktopOrigin: CGPoint?,
                                orcaDockOffset: CGPoint, screens: [ScreenMetrics], orca: OrcaRuntimeSnapshot,
-                               screensHaveSeparateSpaces: Bool, settings: SettingsWindowAnchor?) -> Self {
+                               screensHaveSeparateSpaces: Bool) -> Self {
         guard !manuallyHidden, !suspended, assetsAvailable, !screens.isEmpty else {
             return Self(source: .hidden, frame: nil)
         }
@@ -64,26 +54,6 @@ public struct SettingsPresentation: Equatable, Sendable {
                                              savedDesktopOrigin: savedDesktopOrigin, orcaDockOffset: orcaDockOffset,
                                              screens: screens, orca: orca, screensHaveSeparateSpaces: screensHaveSeparateSpaces)
         if let frame = normal.frame { return Self(source: .normal, frame: frame) }
-        if mode == .dockToOrca, let settings {
-            return Self(source: .temporaryBesideSettings, frame: settings.petFrame(size: petSize))
-        }
         return Self(source: .hidden, frame: nil)
-    }
-}
-
-public enum PreviewGroup: CaseIterable, Sendable {
-    case work, interaction, companion
-
-    public func states(in manifest: AnimationManifest) -> [PetStateName] {
-        let states: [PetStateName] = switch self {
-        case .work:
-            [.idle, .notice, .running, .workIntense, .waiting, .review, .failed, .rainShelter, .cheerJump]
-        case .interaction:
-            [.waving, .jumping, .dragged, .landing, .petted, .startled, .drowsySit, .pouting]
-        case .companion:
-            [.runningLeft, .runningRight, .tiptoeLeft, .tiptoeRight, .stretching, .sleeping, .drinking, .listening,
-             .peeking, .sitting, .tailGrooming, .sneakSnack, .edgePeekLeft, .edgePeekRight]
-        }
-        return states.filter(manifest.hasDeclaredState)
     }
 }

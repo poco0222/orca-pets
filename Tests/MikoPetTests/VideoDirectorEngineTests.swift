@@ -218,9 +218,6 @@ extension VideoDirectorEngineTests {
         #expect(play(.startled) == nil)
         #expect(e.finished()?.clipPath == "sleep-end.mov" && e.isPlayingOneShot)
         #expect(e.finished()?.reason == .idle)
-        for state: PetStateName in [.runningRight,.runningLeft,.tiptoeLeft,.tiptoeRight,.edgePeekLeft,.edgePeekRight] {
-            #expect(VideoActivityRequest(animation: state).slot == .idle)
-        }
         var fallback = VideoDirectorEngine(manifest: videoTestManifest(), seed: 1)
         #expect(fallback.request(.sleeping, preferredClipHint: "sleep-end", forceOneShot: true)?.shouldLoop == false)
         #expect(fallback.finished()?.reason == .idle)

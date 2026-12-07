@@ -1,7 +1,0 @@
-{
-  "name": "miko-openbone-export",
-  "private": true,
-  "dependencies": {
-    "@openbone/runtime": "0.4.15"
-  }
-}

@@ -2,6 +2,8 @@ import AppKit
 @testable import MikoPet
 import MikoPetCore
 import Testing
+import MikoVideoCore
+@testable import MikoVideo
 
 struct CompanionJournalTests {
     private func snapshot(_ rows: [[String: Any]], truncated: Bool = false) throws -> OrcaWorktreePSSnapshot {
@@ -63,8 +65,8 @@ struct CompanionJournalTests {
         #expect(tracker.consumeNarrativeEvents().isEmpty)
     }
 
-    @MainActor @Test func liveEdgesPreferencesAndRealMenus() throws {
-        let scene = try M10Desktop()
+    @MainActor @Test func liveEdgesPreferencesAndRealMenus() async throws {
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         let app = scene.app, prefs = scene.prefs
         let model = try #require(app.settingsController(on: nil)?.model)
@@ -79,13 +81,12 @@ struct CompanionJournalTests {
         let review: [[String: Any]] = [["worktreeId": worktree, "unread": true, "sidebarStatus": "done", "agents": [["paneKey": "pane", "state": "done"]]]]
         try send([])
         try send(failure(1))
-        for _ in 0..<8 { try #require(app.frameTimer).fire() }
-        #expect(scene.view.displayedState == .failed)
+        #expect(scene.app.currentAnimation == .failed)
         try send(failure(2))
-        #expect(scene.view.displayedState == .rainShelter)
+        #expect(scene.app.currentAnimation == .rainShelter)
         try send(review)
         try send(review)
-        #expect(scene.view.displayedState == .cheerJump)
+        #expect(scene.app.currentAnimation == .cheerJump)
         #expect(prefs.companionJournal.completionsWitnessed == 1 && prefs.companionJournal.comebacksWitnessed == 1)
         try send([])
         scene.view.onHoverEnter?()
@@ -95,7 +96,7 @@ struct CompanionJournalTests {
         try send((0..<3).map { ["worktreeId": "job\($0)", "sidebarStatus": "working"] })
         scene.clock.now += 12
         try send([])
-        for _ in 0..<50 where prefs.companionJournal.drinksShared == 0 { try #require(app.frameTimer).fire() }
+        try await waitForVideo { scene.app.currentAnimation == .drinking && prefs.companionJournal.drinksShared == 1 }
         scene.refresh()
         #expect(prefs.companionJournal.drinksShared == 1)
         let before = prefs.companionJournal
@@ -139,110 +140,58 @@ struct CompanionJournalTests {
     }
 
     @MainActor @Test(arguments: [36, 72])
-    func temporaryCompanionPreservesJournalAndPendingGreeting(hoursAway: Int) throws {
+    func dockHiddenPreviewPreservesJournalAndPendingGreeting(hoursAway: Int) throws {
         let lastVisit = Date().addingTimeInterval(-TimeInterval(hoursAway * 3600))
-        let scene = try M10Desktop(mode: .dockToOrca, lastPresence: lastVisit)
+        let scene = try VideoTestDesktop(mode: .dockToOrca, lastPresence: lastVisit)
         defer { scene.close() }
         let app = scene.app, prefs = scene.prefs
         let model = try #require(app.settingsController(on: nil)?.model)
         let savedOrigin = CGPoint(x: 306, y: 300)
         prefs.desktopOrigin = savedOrigin
-        let screen = try #require(scene.screens.first).visibleFrame
-        let anchor = try #require(SettingsWindowAnchor(window: screen.insetBy(dx: 160, dy: 80), screen: screen,
-            appActive: true, windowKey: true, visible: true, onActiveSpace: true))
-        for _ in 0..<2 {
-            app.refreshPlacementAndVisibility(precomputedDockResolution: (.notRunning, scene.screens, .notRunning),
-                                              settingsAnchor: anchor)
-            #expect(model.snapshot.temporary && !scene.view.allowsDragging)
-            #expect(scene.panel.frame == anchor.petFrame(size: scene.panel.frame.size))
-            #expect(scene.view.displayedState == .idle)
-            scene.view.onHoverEnter?()
-            #expect(scene.view.displayedState == .petted)
-            scene.view.onHoverExit?()
-            scene.clock.now += 200
-            app.syncIdleCompanion(advanceNow: true)
-            #expect(model.snapshot.displayedState == .idle)
-            #expect(model.snapshot.journal == .init() && prefs.companionJournal == .init())
-            #expect(prefs.desktopOrigin == savedOrigin && prefs.lastVisibleTimestamp == lastVisit.timeIntervalSince1970)
-            scene.refresh()
-            #expect(app.frameTimer == nil && app.poutingTimer == nil)
-            #expect(prefs.lastVisibleTimestamp == lastVisit.timeIntervalSince1970)
-        }
+        let item = try #require(model.snapshot.catalog?.items.first)
+        let origin = scene.panel.frame.origin
+        model.send(.preview(item))
+        #expect(model.snapshot.preview == item && scene.app.currentAnimation == .idle)
+        #expect(scene.panel.frame.origin == origin && prefs.companionJournal == .init())
+        model.send(.endPreview)
+        #expect(prefs.lastVisibleTimestamp == lastVisit.timeIntervalSince1970)
         prefs.displayMode = .alwaysOnDesktop
         scene.refresh()
-        #expect(!model.snapshot.temporary && scene.view.allowsDragging && scene.panel.frame.origin == savedOrigin)
+        #expect(scene.panel.frame.origin == savedOrigin)
         #expect(model.snapshot.journal.companionDays == 1 && model.snapshot.journal.headPats == 0)
         #expect(model.snapshot.displayedState == (hoursAway >= 48 ? .jumping : .stretching))
         #expect(prefs.lastVisibleTimestamp != lastVisit.timeIntervalSince1970)
     }
 
-    @MainActor @Test(.serialized, arguments: [PetStateName.edgePeekLeft, .pouting, .jumping])
-    func switchingToWindowSideCancelsLiveActivity(_ activity: PetStateName) throws {
-        let scene = try M10Desktop(lastPresence: activity == .jumping ? Date(timeIntervalSinceNow: -72 * 3600) : Date())
-        defer { scene.close() }
-        if activity == .pouting { try provokePouting(in: scene) }
-        if activity == .edgePeekLeft { scene.drag(to: CGPoint(x: 206, y: 300)) }
-        for _ in 0..<8 where scene.view.displayedState == .notice { try #require(scene.app.frameTimer).fire() }
-        #expect(scene.view.displayedState == activity)
-        let model = try #require(scene.app.settingsController(on: nil)?.model)
-        let savedOrigin = scene.prefs.desktopOrigin
-        let dockOffset = CGPoint(x: 13, y: 27)
-        scene.prefs.orcaDockOffset = dockOffset
-        let before = scene.prefs.companionJournal
-        let screen = try #require(scene.screens.first).visibleFrame
-        let anchor = try #require(SettingsWindowAnchor(window: screen.insetBy(dx: 160, dy: 80), screen: screen,
-            appActive: true, windowKey: true, visible: true, onActiveSpace: true))
-        scene.prefs.displayMode = .dockToOrca
-        scene.app.refreshPlacementAndVisibility(precomputedDockResolution: (.notRunning, scene.screens, .notRunning),
-                                                settingsAnchor: anchor)
-        #expect(scene.view.displayedState == .idle && model.snapshot.displayedState == .idle)
-        #expect(scene.view.layer?.sublayers?.first?.contents as AnyObject? === scene.sheet.frame(for: .idle, index: 0))
-        #expect(scene.app.poutingTimer == nil && model.snapshot.temporary)
-        scene.clock.now += 200
-        scene.app.syncIdleCompanion(advanceNow: true)
-        #expect(scene.view.displayedState == .idle && scene.app.poutingTimer == nil && !scene.view.allowsDragging)
-        #expect(scene.panel.frame == anchor.petFrame(size: scene.panel.frame.size))
-        #expect(scene.prefs.desktopOrigin == savedOrigin && scene.prefs.orcaDockOffset == dockOffset)
-        #expect(scene.prefs.companionJournal == before)
-    }
-
-    @MainActor private func provokePouting(in scene: M10Desktop) throws {
+    @MainActor private func provokePouting(in scene: VideoTestDesktop) throws {
         let point = CGPoint(x: 500, y: 400)
         for _ in 0..<2 {
             scene.view.onDragBegan?(5, .zero, 5)
-            for x in [30.0, 5, 30, 5, 30] { scene.view.onDragMoved?(point, x == 30 ? 25 : -25, x) }
+            for x in [30.0, 5, 30, 5, 30] { scene.view.onDragMoved?(point, x) }
             scene.app.handleDragEnded(finalOrigin: point, precomputedDockResolution: (.notRunning, scene.screens, .notRunning))
-            for _ in 0..<40 where scene.view.displayedState == .landing { try #require(scene.app.frameTimer).fire() }
         }
-        for _ in 0..<10 { try #require(scene.app.frameTimer).fire() }
-        #expect(scene.view.displayedState == .pouting)
+        #expect(scene.app.currentAnimation == .pouting)
     }
 
     @MainActor @Test func poutingExpiresWithItsNormalRelease() throws {
-        let scene = try M10Desktop()
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         try provokePouting(in: scene)
-        let frames = try scene.sheet.loadFrames(for: .pouting)
-        let loopStart = try #require(scene.sheet.manifest.state(for: .pouting)?.loopStartFrame)
         scene.clock.now += 15
         try #require(scene.app.poutingTimer).fire()
-        for index in (1..<loopStart).reversed() {
-            #expect(scene.view.displayedState == .pouting)
-            #expect(scene.view.layer?.sublayers?.first?.contents as AnyObject? === frames[index])
-            try #require(scene.app.frameTimer).fire()
-        }
-        #expect(scene.view.displayedState == .idle && scene.app.poutingTimer == nil)
+        #expect(scene.app.currentAnimation == .idle && scene.app.poutingTimer == nil)
     }
 
-    @MainActor @Test func soothingHeadPatIsCountedOnce() throws {
-        let scene = try M10Desktop()
+    @MainActor @Test func soothingHeadPatIsCountedOnce() async throws {
+        let scene = try VideoTestDesktop()
         defer { scene.close() }
         try provokePouting(in: scene)
         scene.panel.cursor = CGPoint(x: 189.0 / 3, y: 128 - 131.0 / 3)
+        try await waitForVideo { scene.view.video?.zone(at: scene.panel.cursor) == .head }
         scene.view.refreshHeadHover()
         scene.clock.now += 2
         try #require(scene.app.poutingTimer).fire()
         scene.view.refreshHeadHover()
-        #expect(scene.view.displayedState == .petted && scene.prefs.companionJournal.headPats == 1)
+        #expect(scene.app.currentAnimation == .petted && scene.prefs.companionJournal.headPats == 1)
     }
 }

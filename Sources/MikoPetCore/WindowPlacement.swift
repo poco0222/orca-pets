@@ -26,13 +26,6 @@ public enum PetSizePreset: Int, CaseIterable, Codable, Equatable, Sendable {
     }
 }
 
-public enum ScreenEdgeSide: String, Equatable, Sendable { case left, right }
-
-public enum EdgePeekDecision: Equatable, Sendable {
-    case none
-    case peek(side: ScreenEdgeSide, flushOrigin: CGPoint, restoreOrigin: CGPoint)
-    case degradedSitting
-}
 
 public struct ScreenMetrics: Equatable, Sendable {
     public let frame: CGRect
@@ -269,35 +262,6 @@ public enum WindowPlacement {
     }
 
     /// Clamps `origin` to the visible frame of the screen containing or nearest to the pet's center.
-    public static func evaluateEdgePeek(clampedOrigin: CGPoint, size: CGSize, screens: [ScreenMetrics],
-                                        threshold: CGFloat = 8) -> EdgePeekDecision {
-        guard !screens.isEmpty else { return .none }
-        let panel = CGRect(origin: clampedOrigin, size: size)
-        let screen = nearestScreen(to: CGPoint(x: panel.midX, y: panel.midY), in: screens)
-        let leftGap = panel.minX - screen.visibleFrame.minX
-        let rightGap = screen.visibleFrame.maxX - panel.maxX
-        guard min(leftGap, rightGap) <= threshold else { return .none }
-        let side: ScreenEdgeSide = leftGap <= rightGap ? .left : .right
-        let left = side == .left
-        let edge = left ? screen.frame.minX : screen.frame.maxX
-        let inset = left ? screen.visibleFrame.minX - edge : edge - screen.visibleFrame.maxX
-        let seam = screens.contains { other in
-            other.frame != screen.frame && abs((left ? other.frame.maxX : other.frame.minX) - edge) <= 1 &&
-                other.frame.maxY >= panel.minY - 4 && other.frame.minY <= panel.maxY + 4
-        }
-        if inset > 1 || seam { return .degradedSitting }
-        guard abs(edge - (left ? panel.minX : panel.maxX)) <= threshold else { return .none }
-        let flush = CGPoint(x: left ? edge : edge - size.width, y: panel.minY)
-        return .peek(side: side, flushOrigin: flush, restoreOrigin: clampedOrigin)
-    }
-
-    public static func canMaintainEdgePeek(side: ScreenEdgeSide, flushOrigin: CGPoint, size: CGSize,
-                                           screens: [ScreenMetrics]) -> Bool {
-        let clamped = clampOrigin(flushOrigin, size: size, across: screens)
-        guard case let .peek(newSide, flush, _) = evaluateEdgePeek(clampedOrigin: clamped, size: size, screens: screens)
-        else { return false }
-        return newSide == side && flush == flushOrigin
-    }
 
     public static func clampOrigin(
         _ origin: CGPoint,

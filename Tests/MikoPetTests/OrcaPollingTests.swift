@@ -5,7 +5,7 @@ import Testing
 @Suite("Orca CLI and polling")
 struct OrcaPollingTests {
     private let foreground = OrcaPollContext(
-        displayMode: .dockToOrca, isManuallyPaused: false, isManuallyHidden: false, isPreviewOverrideActive: false,
+        displayMode: .dockToOrca, isManuallyPaused: false, isManuallyHidden: false,
         isScreenLocked: false, isSystemAsleep: false, isOrcaRunning: true, isOrcaFrontmost: true,
         isOrcaHidden: false, isPanelVisible: true, orcaPID: 41
     )
@@ -14,7 +14,7 @@ struct OrcaPollingTests {
 
     @Test func intervalsRespectEveryGateAndBoundBackoff() {
         let gates: [(WritableKeyPath<OrcaPollContext, Bool>, Bool)] = [
-            (\.isManuallyPaused, true), (\.isManuallyHidden, true), (\.isPreviewOverrideActive, true),
+            (\.isManuallyPaused, true), (\.isManuallyHidden, true),
             (\.isScreenLocked, true), (\.isSystemAsleep, true), (\.isOrcaRunning, false), (\.isPanelVisible, false),
         ]
         for mode in DisplayMode.allCases {
@@ -169,7 +169,7 @@ struct OrcaPollingTests {
         }
     }
 
-    @MainActor private final class GatedFetcher: OrcaSnapshotFetching {
+    @MainActor final class GatedFetcher: OrcaSnapshotFetching {
         var requests = 0
         var peak = 0
         private var waiters: [CheckedContinuation<OrcaWorktreePSSnapshot, any Error>] = []
@@ -187,7 +187,7 @@ struct OrcaPollingTests {
         }
     }
 
-    @MainActor private final class TimerClock {
+    @MainActor final class TimerClock {
         var intervals: [TimeInterval] = []
         private var tick: AsyncStream<Void>.Continuation?
 

@@ -38,7 +38,9 @@ public enum VideoPackLibrary {
             let manifest = try VideoPackManifest.load(in: root)
             for path in manifest.paths {
                 do {
-                    report.clips[path] = try await MovieInspection.inspect(root.appendingPathComponent(path), width: manifest.canvasWidth, height: manifest.canvasHeight)
+                    report.clips[path] = try await MovieInspection.inspect(root.appendingPathComponent(path),
+                        width: manifest.canvasWidth, height: manifest.canvasHeight,
+                        firstSip: path == manifest.drinkingClip ? manifest.drinkingFirstSipSeconds : nil)
                 } catch { report.errors[path] = error.localizedDescription }
             }
         } catch { report.errors["manifest.json"] = error.localizedDescription }
@@ -53,7 +55,39 @@ public enum VideoPackLibrary {
         return report.clips
     }
 
+    private static func copyDeclaredFiles(from root: URL, into stage: URL) throws {
+        let manifest = try VideoPackManifest.load(in: root)
+        for path in ["manifest.json"] + manifest.paths {
+            let source = root.appendingPathComponent(path).resolvingSymlinksInPath()
+            let target = stage.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(contentsOf: source, options: .mappedIfSafe).write(to: target, options: .withoutOverwriting)
+        }
+    }
+
+    public static func package(_ source: URL, to destination: URL) async throws {
+        let fm = FileManager.default
+        try VideoPackResolver.requireWritableOutput(destination)
+        let target = destination.standardizedFileURL
+        let parent = target.deletingLastPathComponent()
+        guard !VideoPackResolver.overlap(source, target),
+              (try? fm.destinationOfSymbolicLink(atPath: target.path)) == nil else {
+            throw VideoError("Source and destination must be separate directories")
+        }
+        if fm.fileExists(atPath: target.path), !(try fm.contentsOfDirectory(atPath: target.path)).isEmpty {
+            throw VideoError("Destination must be empty")
+        }
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let stage = parent.appendingPathComponent(".miko-package-\(UUID())")
+        defer { try? fm.removeItem(at: stage) }
+        try copyDeclaredFiles(from: source, into: stage)
+        _ = try await verify(stage)
+        // rename also refuses a destination that became nonempty during verification.
+        guard rename(stage.path, target.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    }
+
     public static func renderPreview(_ root: URL, to output: URL) async throws {
+        try VideoPackResolver.requireWritableOutput(output)
         let manifest = try VideoPackManifest.load(in: root)
         guard output.pathExtension.lowercased() == "png" else { throw VideoError("Expected preview PNG path") }
         let paths = manifest.paths
@@ -75,8 +109,8 @@ public enum VideoPackLibrary {
         return try await update(files: files, root: root, options: options, single: false)
     }
 
-    public static func importClip(_ file: URL, to root: URL) async throws {
-        _ = try await update(files: [file], root: root, options: .init(), single: true)
+    public static func importClip(_ file: URL, to root: URL, baseline: URL? = nil, protectedBy resolver: VideoPackResolver? = nil) async throws {
+        _ = try await update(files: [file], root: root, options: .init(), single: true, baseline: baseline, resolver: resolver)
     }
 
     /// Open the optional report relative to the pack itself. Validate and read the same descriptor.
@@ -93,11 +127,13 @@ public enum VideoPackLibrary {
         return file
     }
 
-    private static func update(files: [URL], root: URL, options: VideoIngestOptions, single: Bool) async throws -> [String: IngestReport] {
+    private static func update(files: [URL], root: URL, options: VideoIngestOptions, single: Bool, baseline: URL? = nil, resolver: VideoPackResolver? = nil) async throws -> [String: IngestReport] {
         guard !files.isEmpty else { throw VideoError("No MOV or MP4 clips found") }
         let fm = FileManager.default
-        let target = root.standardizedFileURL.resolvingSymlinksInPath()
+        let target = VideoPackResolver.resolvedDirectory(root)
         let parent = target.deletingLastPathComponent()
+        try VideoPackResolver.requireWritableOutput(root)
+        guard resolver?.isReadOnly(target) != true, baseline.map({ !VideoPackResolver.overlap($0, target) }) ?? true else { throw VideoError("Read-only video pack") }
         guard target.path != "/", files.allSatisfy({ !$0.resolvingSymlinksInPath().path.hasPrefix(target.path + "/") }) else {
             throw VideoError("Keep the source clips outside the output pack")
         }
@@ -112,8 +148,16 @@ public enum VideoPackLibrary {
         var manifest = VideoPackManifest(name: target.lastPathComponent)
         manifest.canvasWidth = options.width; manifest.canvasHeight = options.height
         manifest.footBaselineY = options.footBaselineY; manifest.standingHeightRatio = options.standingHeightRatio
-        if existing {
-            if !(try fm.contentsOfDirectory(atPath: target.path)).isEmpty { manifest = try VideoPackManifest.load(in: target) }
+        if existing, !fm.isWritableFile(atPath: target.path) { throw VideoError("Video pack is not writable") }
+        let empty = try !existing || fm.contentsOfDirectory(atPath: target.path).isEmpty
+        if empty, let baseline {
+            try copyDeclaredFiles(from: baseline, into: stage)
+            manifest = try VideoPackManifest.load(in: stage)
+        } else if existing {
+            if !empty {
+                manifest = try VideoPackManifest.load(in: target)
+                if baseline != nil { _ = try await verify(target) }
+            }
             try openExistingReport(in: target)?.close()
             try fm.copyItem(at: target, to: stage)
         } else { try fm.createDirectory(at: stage, withIntermediateDirectories: false) }
@@ -149,6 +193,7 @@ public enum VideoPackLibrary {
         for file in sortedFiles {
             let parsed = try ClipName(file, unknown: single ? .idle : nil)
             let path = outputPath(file)
+            if path.caseInsensitiveCompare(manifest.drinkingClip ?? "") == .orderedSame { manifest.drinkingFirstSipSeconds = nil }
             let output = stage.appendingPathComponent(path)
             let filename = output.lastPathComponent
             guard !filename.contains(":"), !filename.contains("\\"), seen.insert(path.lowercased()).inserted else { throw VideoError("Invalid or duplicate output name: \(filename)") }

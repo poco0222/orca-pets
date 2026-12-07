@@ -42,6 +42,9 @@ jobs:
             bash -n "$script" || exit 1
           done
 
+      - name: Check motion physics
+        run: clang -fsyntax-only -Wall -Wextra -ISources/MikoMotion/include Sources/MikoMotion/MikoMotion.c
+
       - name: Build and test
         run: swift test -Xswiftc -warnings-as-errors
 
@@ -51,3 +54,4 @@ jobs:
         run: |
           bash Scripts/build_app.sh --release
           plutil -lint dist/MikoPet.app/Contents/Info.plist
+          dist/MikoPet.app/Contents/MacOS/MikoPet --verify-video-pack dist/MikoPet.app/Contents/Resources/VideoPack

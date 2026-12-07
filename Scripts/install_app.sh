@@ -91,7 +91,7 @@ trap 'exit 1' HUP INT TERM
 
 SIGN_IDENTITY="$identity" bash "$script_dir/build_app.sh" "$config"
 plutil -lint "$dist_app/Contents/Info.plist"
-"$dist_app/Contents/MacOS/MikoPet" --verify-assets "$dist_app/Contents/Resources"
+"$dist_app/Contents/MacOS/MikoPet" --verify-video-pack "$dist_app/Contents/Resources/VideoPack"
 codesign --verify --deep --strict "$dist_app"
 
 designated_requirement() {

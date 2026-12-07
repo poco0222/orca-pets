@@ -47,7 +47,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "MikoPet",
-            dependencies: ["MikoPetCore", "MikoMotion", "MikoVideo", "MikoVideoCore"],
+            dependencies: ["MikoPetCore", "MikoVideo", "MikoVideoCore"],
             path: "Sources/MikoPet"
         ),
         .testTarget(

@@ -34,8 +34,8 @@ struct VideoPetIntegrationTests {
         let tracker = OrcaWindowTracker()
         let app = AppDelegate(preferences: prefs, orcaTracker: tracker, idleEngine: .init(seed: 1))
         _ = NSApplication.shared
-        let panel = M10Panel(contentRect: CGRect(x: 0, y: 0, width: 128, height: 128))
-        app.setupPetPanel(sheet: try M10Desktop.sharedSheet.get(), panel: panel)
+        let panel = VideoTestPanel(contentRect: CGRect(x: 0, y: 0, width: 128, height: 128))
+        app.setupPetPanel(panel: panel)
         let screens = [ScreenMetrics(frame: .init(x: 0, y: 0, width: 1280, height: 800), visibleFrame: .init(x: 0, y: 0, width: 1280, height: 800), isPrimary: true)]
         func refresh() { app.refreshPlacementAndVisibility(precomputedDockResolution: (.notRunning, screens, .notRunning)) }
         tracker.onChange = { _ in refresh() }
@@ -45,7 +45,7 @@ struct VideoPetIntegrationTests {
             app.applicationWillTerminate(.init(name: NSApplication.willTerminateNotification))
         }
         let host = try #require(panel.contentView as? PetContentView)
-        #expect(prefs.rendererBackend == .sprite2D && host.video == nil)
+        #expect(host.video == nil)
         app.installVideo(root, manifest: manifest, persist: true)
         let view = try #require(host.video)
         func eventually(line: Int = #line, _ predicate: () -> Bool) async throws {
@@ -59,7 +59,7 @@ struct VideoPetIntegrationTests {
             try #require(predicate(), "Caller line \(line), clip \(view.activeCommand?.clipPath ?? "none"), slots \(view.slotCount), loop \(view.loopCount), active \(view.isPlaybackActive)")
         }
         try await eventually { view.activeCommand?.clipPath == idle && view.isPlaybackActive }
-        #expect(prefs.rendererBackend == .videoAlpha && app.frameTimer == nil)
+        #expect(prefs.videoPackPath == root.path)
         let point: (Double, Double) -> CGPoint = { x, y in .init(x: view.bounds.width*x, y: view.bounds.height*(1-y)) }
         try await eventually { view.zone(at: point(0.45,0.34)) == .head }
         let event = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point(0.44,0.63), modifierFlags: [],
@@ -90,7 +90,7 @@ struct VideoPetIntegrationTests {
             transition(true)
             #expect(view.layer?.sublayers?.allSatisfy { $0.animationKeys()?.isEmpty != false } == true)
             #expect(app.videoDebounceTimer == nil)
-            #expect(!view.isPlaybackActive && !view.isSwayActive && app.frameTimer == nil)
+            #expect(!view.isPlaybackActive && !view.isSwayActive)
             transition(false)
             try await eventually { view.isPlaybackActive }
         }
@@ -110,10 +110,10 @@ struct VideoPetIntegrationTests {
         try poll([])
         try await eventually { relayView.activeCommand?.reason == .working && relayView.activeCommand?.clipPath == wave }
         try await eventually { relayView.activeCommand?.reason == .idle }
-        app.useClassicRenderer()
-        #expect(!view.isPlaybackActive && view.slotCount == 0)
-        #expect(prefs.rendererBackend == .sprite2D && host.video == nil && host.displayedState == .idle)
-        host.onSingleClick?()
-        #expect(host.displayedState == .waving && app.frameTimer != nil)
+        app.performSettingsCommand(.restorePack)
+        try await waitForVideo { app.installedPack?.source == .devAssets }
+        #expect(view.slotCount == 0 && relayView.slotCount == 0)
+        #expect(prefs.videoPackPath == nil && app.installedPack?.source == .devAssets)
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("manifest.json").path))
     }
 }

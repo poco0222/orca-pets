@@ -18,6 +18,8 @@ public final class VideoPetView: NSView {
         var loopObservation: NSKeyValueObservation?
         var prerollStatus: NSKeyValueObservation?
         var prerollStarted = false
+        var finished = false
+        var finishDelivered = false
         var end: NSObjectProtocol?
         weak var sampledItem: AVPlayerItem?
         var lastSample: CVPixelBuffer?
@@ -57,6 +59,7 @@ public final class VideoPetView: NSView {
             }
         }
         func startPlaying() {
+            guard !finished else { return }
             player.defaultRate = Float(command.playbackRate)
             player.play()
         }
@@ -148,6 +151,12 @@ public final class VideoPetView: NSView {
     private var dragHeld = false
     private var lastDragMotion = 0.0
     private var dragIsStill: Bool { dragHeld && swayTimer == nil }
+    public var onSwayLeanChanged: ((Double) -> Void)?
+    public var onClipDisplayed: ((VideoPlaybackCommand) -> Void)?
+    public var displayedMedia: (slot: VideoSlot, path: String, seconds: Double)? {
+        guard visible, let current, let slot = slots[current], let item = slot.player.currentItem else { return nil }
+        return (slot.command.reason, slot.command.clipPath, item.currentTime().seconds)
+    }
     public var successor: (() -> VideoPlaybackCommand?)?
     public var onLoopCompleted: ((VideoPlaybackCommand) -> Void)?
     public var onFinished: ((VideoPlaybackCommand) -> Void)?
@@ -300,9 +309,10 @@ public final class VideoPetView: NSView {
         if !command.shouldLoop {
             slot.end = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: slot.player.currentItem, queue: .main) { [weak self, weak slot] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let slot, self.visible, self.current == index, self.slots[index] === slot,
-                          self.pending == nil else { return }
-                    self.onFinished?(slot.command)
+                    guard let self, let slot, self.current == index, self.slots[index] === slot,
+                          self.pending == nil, self.deferred == nil else { return }
+                    slot.finished = true
+                    self.deliverFinishIfVisible(slot)
                 }
             }
         }
@@ -341,21 +351,31 @@ public final class VideoPetView: NSView {
         }
         CATransaction.commit()
         if !dragIsStill { slot.startPlaying() }
+        onClipDisplayed?(slot.command)
         if !dragIsStill, slot.command.speechCue != .silent, old?.command.reason != slot.command.reason || slot.command.speechCue == .action {
             updateBubble()
         }
         prepareSuccessor()
     }
 
+    private func deliverFinishIfVisible(_ slot: Slot) {
+        guard visible, slot.finished, !slot.finishDelivered else { return }
+        slot.finishDelivered = true
+        onFinished?(slot.command)
+    }
+
     public func setVisible(_ value: Bool) {
         guard value != visible else { return }
         visible = value
         if value {
-            if let current, !dragIsStill { slots[current]?.startPlaying() }
             if let deferred {
                 self.deferred = nil
                 play(deferred.0, root: deferred.1)
-            } else { prepareSuccessor() }
+            } else if let current, let slot = slots[current] {
+                if !dragIsStill { slot.startPlaying() }
+                deliverFinishIfVisible(slot)
+                prepareSuccessor()
+            }
         } else {
             if let pending, let slot = slots[pending] { deferred = (slot.command, slot.root) }
             pending = nil; prepared = nil
@@ -480,6 +500,7 @@ public final class VideoPetView: NSView {
     private func tickSway() {
         let now = ProcessInfo.processInfo.systemUptime
         miko_sway_step(&sway, horizontalTravel, horizontalTravel >= 0 ? 1 : -1, min(0.1, now-lastSwayTime), max(1, bounds.width))
+        onSwayLeanChanged?(sway.lean)
         horizontalTravel = 0; lastSwayTime = now
         if sway.lean == 0 && sway.velocity == 0 {
             // A vertical drag has no tilt. Let successive pointer events keep its video moving.
@@ -501,6 +522,7 @@ public final class VideoPetView: NSView {
     private func stopSway() {
         swayTimer?.invalidate(); swayTimer = nil
         sway = MikoSway(); horizontalTravel = 0
+        onSwayLeanChanged?(0)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         canvas.setAffineTransform(.identity)
         positionCanvas(at: .init(x: 0.5, y: 0.5))

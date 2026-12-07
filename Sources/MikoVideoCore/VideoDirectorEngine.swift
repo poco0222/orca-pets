@@ -49,21 +49,8 @@ public struct VideoDirectorEngine: Sendable {
     }
 
     private func resolvedRate(path: String, phase: Phase, slot: VideoSlot) -> Double {
-        guard tempo != .original else { return 1 }
-        let brisk = tempo == .brisk
-        let isTransition = phase == .intro || phase == .outro || (phase == .single && slot == .sleeping)
-        if let base = playbackRates?.clips[path] ?? (isTransition ? playbackRates?.transitions : nil) ?? playbackRates?.slots[slot.rawValue] {
-            guard brisk else { return base }
-            let range = VideoPlaybackRates.validRange
-            return min(range.upperBound, max(range.lowerBound, (base * 1.18 * 100).rounded() / 100))
-        }
-        if isTransition { return brisk ? 1.9 : 1.6 }
-        switch slot {
-        case .clickWave, .pokeBody, .touchTail, .cheer: return brisk ? 1.7 : 1.45
-        case .sleeping: return brisk ? 1.1 : 1
-        case .idle, .idleVignette: return brisk ? 1.3 : 1.15
-        case .working, .petted, .pouting, .dragged, .review, .failed, .waiting: return brisk ? 1.5 : 1.3
-        }
+        VideoPlaybackRateResolver.rate(path: path, slot: slot, tempo: tempo, playbackRates: playbackRates,
+                                       isTransition: phase == .intro || phase == .outro || (phase == .single && slot == .sleeping))
     }
 
     public mutating func request(_ slot: VideoSlot, interrupt: Bool = false, restart: Bool = false,
@@ -205,5 +192,24 @@ public struct VideoDirectorEngine: Sendable {
                                         reason: slot, playbackRate: resolvedRate(path: path, phase: phase, slot: slot))
         command = next
         return next
+    }
+}
+
+enum VideoPlaybackRateResolver {
+    static func rate(path: String, slot: VideoSlot, tempo: VideoPlaybackTempo, playbackRates: VideoPlaybackRates?, isTransition: Bool) -> Double {
+        guard tempo != .original else { return 1 }
+        let brisk = tempo == .brisk
+        if let base = playbackRates?.clips[path] ?? (isTransition ? playbackRates?.transitions : nil) ?? playbackRates?.slots[slot.rawValue] {
+            guard brisk else { return base }
+            let range = VideoPlaybackRates.validRange
+            return min(range.upperBound, max(range.lowerBound, (base * 1.18 * 100).rounded() / 100))
+        }
+        if isTransition { return brisk ? 1.9 : 1.6 }
+        switch slot {
+        case .clickWave, .pokeBody, .touchTail, .cheer: return brisk ? 1.7 : 1.45
+        case .sleeping: return brisk ? 1.1 : 1
+        case .idle, .idleVignette: return brisk ? 1.3 : 1.15
+        case .working, .petted, .pouting, .dragged, .review, .failed, .waiting: return brisk ? 1.5 : 1.3
+        }
     }
 }

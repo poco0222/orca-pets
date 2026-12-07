@@ -1,8 +1,21 @@
 # MikoPet (orca-pets)
 
-MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已完成 **M1（资产归档与工程骨架）**、**M2（零权限核心桌宠 L0）**、**M3（Orca 代理状态联动）**、**M4（可选键盘节奏同步与辅助功能增强 L1 / L2）**、**M5（方案 C 高清角色重塑与 18 态桌宠升级）**、**M6（18 态全量 30 帧升级与分状态按需加载）**、**M7（OpenBone 全 18 态动作重制与物理/过渡联动）**、**M8a（有机闲置节律、非均匀眨眼与手绘共存角标）**、**M8b（跨态导演层、Orca 历史脉络叙事与中性降级设备共生信号）**、**M9（核心骨骼扩充、变长/子切片管线、Schema v4 与表现态落地）**、**M10（灵光剧场、边缘习性与匿名陪伴手账）**、原生 macOS 侧栏设置窗口，以及**原生 HEVC-with-Alpha 透明视频引擎与离线抠像入库管线**。
+MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已全面收敛至**原生 HEVC-with-Alpha 透明视频引擎与内置开箱即用视频包（`Assets/VideoPack/`）**，支持零权限桌面伴随与 Orca 窗口吸附（L0）、Orca 代理状态实时联动、可选键盘敲击节奏与辅助功能窗口增强（L1 / L2）、匿名陪伴手账、分级动作调速、无 `ffmpeg` 原生抠像入库管线，以及**不干扰真实桌宠的独立原生动作预览窗口**（早期 M1–M10 的 2D 图集与 OpenBone 演进记录保留在下方历史里程碑与 Git 历史中）。
 
 ## 已完成里程碑
+
+### 全面收敛原生透明视频引擎、内置视频包与独立动作预览窗口
+
+- **彻底剥离旧 2D 图集与 OpenBone 管线**（`Sources/MikoPet/`、`Sources/MikoPetCore/`、`Sources/MikoMotion/`、`Package.swift`）：
+  - 全量清理旧 2D 渲染代码与历史静态资产（移除 `SpriteSheet`、`AnimationManifest`、`SpriteAnimator`、`DragGrip`、`BadgePNG`、`MikoWalk`、`RendererBackend`、`Art/`、`Assets/states/`、`Assets/badges/`、`Assets/miko-animations.json`、`Assets/miko-fox-animated.png` 与旧审片 Skill，仅保留 `Assets/AppIcon.png` 与新内置视频包）。
+  - 精简 `MikoPetCore` 为纯视频语义状态模型（新增 `PetStateName.swift`，保留 Orca 同步、导演连招交接、昼夜闲置调度、键盘爆发节奏、喝茶首口媒体时间打断、拖拽倾角闹脾气与陪伴手账；移除步态、探边、着陆长帧、叠加角标与主宠预览覆写）；`MikoMotion` C 模块精简为仅保留拖拽阻尼倾角弹簧 `MikoSway` / `miko_sway_step`。
+- **内置 `Assets/VideoPack/`、安全打包校验与只读资源保护**（`Assets/VideoPack/`、`Sources/MikoVideoCore/VideoPackResolver.swift`、`Sources/MikoVideo/{VideoPackLibrary,VideoChromaIngestor}.swift`、`Sources/MikoPet/VideoCommands.swift`、`Scripts/{build_app,install_app}.sh`、`.github/workflows/ci.yml`）：
+  - 将 24 条严格质检通过的 512×512 透明 HEVC `.mov` 与 `manifest.json`（含实测标定的喝茶首口完成时间 `76/24 s`）迁入 `Assets/VideoPack/`（严格 25 个文件，不含 sidecar），新增离线命令 `--package-video-pack` 并在 `build_app.sh` 暂存区打包与 `--verify-video-pack` 逐帧核验后移入 `dist/MikoPet.app/Contents/Resources/VideoPack` 签名发布，移除废弃 `--verify-assets` / `--package-assets` / `--renderer`。
+  - 实现 `VideoPackResolver` 四级解析（CLI `--video-pack` 临时覆盖 → 已保存外部包 → 打包 App 内置包 → 仅非打包开发期仓内 `Assets/VideoPack`）：内置包快速启动首帧，外部包异步完整媒体验证并在媒体损坏或失效时依次回退并保留诊断；启动校验期间的并发选包失败可自动恢复原候选，排队单片导入在全部候选失败时自动转入用户包创建路径不静默丢弃。
+  - 所有公开离线输出与运行期单片/批量导入统一拦截 `.app/Contents/Resources` 与仓库 `Assets/VideoPack`（含目录软链接别名）；从内置只读包导入时在单次目录锁与原子 staging 事务中复制基线并发布至 `~/Library/Application Support/MikoPet/VideoPack`，绝不破坏应用签名，CLI 临时会话与同目标并发导入均保持偏好与发布一致性。
+- **独立动作预览窗口与设置页整合**（`Sources/MikoVideoCore/VideoPreviewEngine.swift`、`Sources/MikoPet/{ActionPreviewWindowController,SettingsView,SettingsWindowController,MikoPetApp}.swift`、`Sources/MikoPetCore/{SettingsPresentation,Localization}.swift`）：
+  - 新增原生可拖动独立预览窗口（首次贴设置窗侧边弹出，支持浅色 / 深色 / 透明三种背景切换、重播、接力演示收尾与播放阶段提示），持有完全独立的 `VideoPetView` 与确定性 `VideoPreviewPlaybackState`（3 循环固定变体不切走、6 单次播完停末帧且锁屏解锁不重播、7 接力按实际声明播放 `start → loop → end`），**完全不干扰真实桌面宠物的当前动作、位置、Orca 同步、L1/L2 与陪伴手账**；即使主宠手动隐藏或吸附隐藏时预览窗仍可独立使用，关闭/最小化/锁屏/休眠时即时暂停或释放全部播放器槽。
+  - 将动作速度、互动气泡开关与视频包管理（查看来源、选择外部包、导入视频、恢复内置包）整合至「设置… → 常规外观」，彻底移除旧“吸附模式搬动主宠到设置窗旁”行为并精简状态栏/右键菜单；详见 [docs/changes/video-only-and-action-preview.md](docs/changes/video-only-and-action-preview.md)。
 
 ### 原生透明视频引擎（HEVC-with-Alpha）与无 `ffmpeg` 抠像入库管线
 
@@ -168,16 +181,18 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 ## 常用命令
 
 ```bash
-# 1. 从 Art/*.obone 重新导出分态 HEIC、清单与离线预览（完整依赖与分组命令见 Art/README.md）
-python3 Art/Export/export.py Art/Miko-Idle-Work.obone Assets/miko-animations.json build/miko-art
+# 1. 运行严格零警告全量单测（覆盖核心仲裁、视频包解析/只读事务保护、独立动作预览与双窗隔离、Orca 同步、L1/L2 与手账）
+swift test -Xswiftc -warnings-as-errors
 
-# 2. 运行单元测试（校验 v1/v2/v3/M9-v4/M10-v4 清单与角标 PNG 校验、变长切片与头区回退、LRU 缓存、30fps 帧时钟、MikoMotion 步态/摆动、起念/着陆/高频疾打/迷糊/赌气/撑伞避雨/翻盘欢呼/哈欠前摇/偷吃藏糖/物理外沿探头退化/深夜踮步与 5 组抓点补偿、有机闲置引擎、跨态导演与抢占仲裁、匿名陪伴手账、Orca 历史账本与单飞轮询、设备共生与跨时区重逢、多屏吸附与 M4 键鼠/L1/L2 控制器）
-swift test
+# 2. 检查 C 运动模块零警告与 Shell 脚本语法
+clang -fsyntax-only -Wall -Wextra -ISources/MikoMotion/include Sources/MikoMotion/MikoMotion.c
+bash -n Scripts/build_app.sh Scripts/setup_local_signing.sh Scripts/install_app.sh
 
-# 3. 构建并打包 dist/MikoPet.app（默认 release；可传 --debug）
-bash Scripts/build_app.sh
-# 指定签名身份（可选）
-SIGN_IDENTITY="MikoPet Local Dev" bash Scripts/build_app.sh
+# 3. 构建、校验内置视频包并严格验签打包 dist/MikoPet.app（默认 release；可传 --debug）
+bash Scripts/build_app.sh --release
+plutil -lint dist/MikoPet.app/Contents/Info.plist
+codesign --verify --deep --strict dist/MikoPet.app
+dist/MikoPet.app/Contents/MacOS/MikoPet --verify-video-pack dist/MikoPet.app/Contents/Resources/VideoPack
 
 # 4. （可选）一次性创建持久化本地代码签名证书（保留 L1/L2 权限跨重建不重置，不会自动改动 Keychain）
 bash Scripts/setup_local_signing.sh --create
@@ -187,14 +202,15 @@ bash Scripts/install_app.sh
 # 如需安装到其他目录（例如 ~/Applications）或仅替换不重启：
 bash Scripts/install_app.sh --dest ~/Applications --no-launch
 
-# 6. 仅直接运行仓库内的 dist 产物（零权限快速试跑）
+# 6. 直接运行内置视频包的 dist 产物（零权限开箱即用）或指定临时外部视频包启动
 open dist/MikoPet.app
+open -n dist/MikoPet.app --args --video-pack ~/Desktop/miko-video-pack
 
-# 7. 原生无 ffmpeg 抠像批量制作透明视频包（支持 --strict-quality 与 --reference-clip）、校验、导出审片并以视频模式启动（提示词与命名见 docs/miko-video-prompts.md）
+# 7. 原生无 ffmpeg 抠像批量制作透明视频包、打包精简运行包、校验与导出审片（提示词与命名见 docs/miko-video-prompts.md）
 dist/MikoPet.app/Contents/MacOS/MikoPet --ingest-batch ~/Desktop/miko-raw ~/Desktop/miko-video-pack --key magenta --strict-quality
+dist/MikoPet.app/Contents/MacOS/MikoPet --package-video-pack ~/Desktop/miko-video-pack ~/Desktop/miko-video-pack-clean
 dist/MikoPet.app/Contents/MacOS/MikoPet --verify-video-pack ~/Desktop/miko-video-pack
 dist/MikoPet.app/Contents/MacOS/MikoPet --render-video-preview ~/Desktop/miko-video-pack ~/Desktop/miko-preview.png
-open -n dist/MikoPet.app --args --renderer video --video-pack ~/Desktop/miko-video-pack
 ```
 
 ## 隐私红线

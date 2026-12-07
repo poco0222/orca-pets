@@ -3,14 +3,12 @@ import Foundation
 public struct DirectorStep: Equatable, Sendable {
     public let animation: PetStateName
     public let duration: TimeInterval?
-    public let endsOnLandingHold: Bool
     public let allowsReviewBase: Bool
 
-    public init(animation: PetStateName, duration: TimeInterval? = nil, endsOnLandingHold: Bool = false,
+    public init(animation: PetStateName, duration: TimeInterval? = nil,
                 allowsReviewBase: Bool = false) {
         self.animation = animation
         self.duration = duration
-        self.endsOnLandingHold = endsOnLandingHold
         self.allowsReviewBase = allowsReviewBase
     }
 }
@@ -184,8 +182,8 @@ public struct PetDirector: Equatable, Sendable {
         let wave = DirectorStep(animation: .waving)
         let drink = DirectorStep(animation: .drinking, duration: 8)
         switch kind {
-        case .comebackReview: steps = [.init(animation: .cheerJump, endsOnLandingHold: true, allowsReviewBase: true)]
-        case .reunionGreeting: steps = [.init(animation: .jumping, endsOnLandingHold: true), wave]
+        case .comebackReview: steps = [.init(animation: .cheerJump, allowsReviewBase: true)]
+        case .reunionGreeting: steps = [.init(animation: .jumping), wave]
         case .dailyGreeting: steps = [stretch, wave]
         case .highConcurrencyPostWork: steps = [stretch, drink]
         case .sustainedPostWork:

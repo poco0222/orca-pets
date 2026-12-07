@@ -69,6 +69,7 @@ public enum VideoChromaIngestor {
         var sourceInfo = stat()
         guard stat(source.path, &sourceInfo) == 0 else { throw VideoError("Unreadable source: \(source.path)") }
         for target in [output, preview, reportURL] {
+            try VideoPackResolver.requireWritableOutput(target)
             var info = stat()
             if stat(target.path, &info) == 0, info.st_dev == sourceInfo.st_dev, info.st_ino == sourceInfo.st_ino {
                 throw VideoError("Output would replace the input video")

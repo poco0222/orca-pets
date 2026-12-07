@@ -36,7 +36,7 @@ enum OrcaTrackerChangeReason: Equatable {
 /// and on-screen window frame (window list is only queried when docking to frontmost Orca).
 /// Never launches Orca and never calls Accessibility, Input Monitoring, or Screen Recording APIs.
 @MainActor
-final class OrcaWindowTracker {
+class OrcaWindowTracker {
     static let orcaBundleIdentifier = "com.stablyai.orca"
     private static let followPollInterval: TimeInterval = 0.25
     private static let screenLockedNotification = Notification.Name("com.apple.screenIsLocked")

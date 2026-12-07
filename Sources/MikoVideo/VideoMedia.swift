@@ -173,15 +173,16 @@ public struct VideoInspection: Codable, Sendable {
 }
 
 enum MovieInspection {
-    static func inspect(_ url: URL, width: Int? = nil, height: Int? = nil,
+    static func inspect(_ url: URL, width: Int? = nil, height: Int? = nil, firstSip: Double? = nil,
                         preview: ((ChromaFrame) throws -> Void)? = nil) async throws -> VideoInspection {
-        try await inspect(url, width: width, height: height, key: .alpha, preview: preview).inspection
+        try await inspect(url, width: width, height: height, key: .alpha, firstSip: firstSip, preview: preview).inspection
     }
 
-    static func inspect(_ url: URL, width: Int? = nil, height: Int? = nil, key: VideoKey,
+    static func inspect(_ url: URL, width: Int? = nil, height: Int? = nil, key: VideoKey, firstSip: Double? = nil,
                         qualityGate: VideoChromaQualityGate = .init(), preview: ((ChromaFrame) throws -> Void)? = nil)
                         async throws -> (inspection: VideoInspection, chromaQuality: ChromaQualityStats) {
         let reader = try await VideoReader(url)
+        if let firstSip, firstSip > reader.duration.seconds { throw VideoError("First sip exceeds movie duration") }
         let formats = try await reader.track.load(.formatDescriptions)
         guard formats.contains(where: { CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_HEVC }),
               try await reader.track.load(.mediaCharacteristics).contains(.containsAlphaChannel) else {
