@@ -37,6 +37,7 @@ enum MikoVideoFixture {
     }
 }
 
+@Suite(.serialized)
 struct VideoChromaIngestorTests {
     @Test(arguments: [VideoKey.magenta, .green, .blue])
     func protectedCostumeAndEyes(_ key: VideoKey) throws {

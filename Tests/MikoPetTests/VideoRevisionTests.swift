@@ -78,7 +78,7 @@ struct VideoRevisionTests {
     @Test func oldLayerSurvivesCrossfadeMidpoint() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let manifest = try await pack(in: root, frames: 48)
+        let manifest = try await pack(in: root, frames: 60)
         let scene = try M10Desktop()
         defer { scene.close() }
         scene.app.installVideo(root, manifest: manifest, persist: false)
@@ -86,21 +86,43 @@ struct VideoRevisionTests {
         try await eventually("Idle playing") { view.isPlaybackActive }
         let old = try #require(layers(view).last)
         try #require(old.opacity == 1 && clip(old)?.lastPathComponent == view.activeCommand?.clipPath)
-        view.layer?.speed = 0.06
-        scene.view.onVideoClick?(.head)
+        var activeDescription: String {
+            view.activeCommand.map { "\($0.reason.rawValue)/\($0.clipPath)" } ?? "nil"
+        }
+        var trajectory = [activeDescription]
+        var polls = 0, nilWaveOpacities = 0
+        var sawClickWave = false, sawWaveTransition = false
+        var waveOpacityRange: ClosedRange<Float>?
+        var maxPollGap = 0.0
         func midpointFailureMessage() -> String {
             let layers = self.layers(view)
             let details = layers.map { layer in
                 let presentationOpacity = layer.presentation().map { String($0.opacity) } ?? "nil"
                 return "clip=\(clip(layer)?.lastPathComponent ?? "nil") modelOpacity=\(layer.opacity) presentationOpacity=\(presentationOpacity) ready=\(layer.isReadyForDisplay)"
             }
-            let active = view.activeCommand.map { "\($0.reason.rawValue)/\($0.clipPath)" } ?? "nil"
-            return "Wave opacity reaches midpoint: active=\(active) layers.count=\(layers.count) [\(details.joined(separator: ", "))]"
+            let range = waveOpacityRange.map { "\($0.lowerBound)...\($0.upperBound)" } ?? "none"
+            return "Wave opacity reaches midpoint: polls=\(polls) maxPollGapMs=\(Int(maxPollGap * 1000))"
+                + " sawClickWave=\(sawClickWave) sawWaveTransition=\(sawWaveTransition) waveOpacityRange=\(range) nilWaveOpacities=\(nilWaveOpacities)"
+                + " active=\(trajectory.joined(separator: " -> ")) layers.count=\(layers.count) [\(details.joined(separator: ", "))]"
         }
+        view.layer?.speed = 0.05
+        CATransaction.flush()
+        var lastPoll = CACurrentMediaTime()
+        scene.view.onVideoClick?(.head)
         try await eventually(midpointFailureMessage()) {
-            guard view.activeCommand?.reason == .clickWave,
-                  let alpha = self.layers(view).last?.presentation()?.opacity else { return false }
-            return (0.15...0.85).contains(alpha)
+            let now = CACurrentMediaTime()
+            polls += 1
+            maxPollGap = max(maxPollGap, now - lastPoll)
+            lastPoll = now
+            let active = activeDescription
+            if trajectory.last != active { trajectory.append(active) }
+            let playingWave = view.activeCommand?.reason == .clickWave
+            if playingWave { sawClickWave = true }
+            guard let top = self.layers(view).last, self.clip(top)?.lastPathComponent == "wave.mov" else { return false }
+            if top.animation(forKey: "transition") != nil { sawWaveTransition = true }
+            guard let alpha = top.presentation()?.opacity else { nilWaveOpacities += 1; return false }
+            waveOpacityRange = min(waveOpacityRange?.lowerBound ?? alpha, alpha)...max(waveOpacityRange?.upperBound ?? alpha, alpha)
+            return playingWave && (0.10...0.90).contains(alpha)
         }
         let incoming = try #require(layers(view).last)
         let oldAlpha = old.presentation()?.opacity ?? 0

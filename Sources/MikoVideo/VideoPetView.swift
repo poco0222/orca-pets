@@ -280,8 +280,7 @@ public final class VideoPetView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let duration = dragIsStill ? 0 : Double(slot.command.crossfadeMs) / 1000
-        canvas.addSublayer(slot.layer)
-        slot.layer.opacity = 1
+        if canvas.sublayers?.last !== slot.layer { canvas.addSublayer(slot.layer) }
         if let old, duration > 0 {
             old.layer.removeAnimation(forKey: "transition")
             old.layer.opacity = 1
@@ -293,11 +292,13 @@ public final class VideoPetView: NSView {
                 }
             }
             let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0; fade.toValue = 1; fade.duration = duration
+            fade.fromValue = Float(0); fade.toValue = Float(1); fade.duration = duration
             fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             slot.layer.add(fade, forKey: "transition")
-        } else if let oldIndex {
-            old?.stop(); slots[oldIndex] = nil
+            slot.layer.opacity = 1
+        } else {
+            slot.layer.opacity = 1
+            if let oldIndex { old?.stop(); slots[oldIndex] = nil }
         }
         CATransaction.commit()
         if !dragIsStill { slot.player.play() }
@@ -350,7 +351,7 @@ public final class VideoPetView: NSView {
         layoutBubble()
         bubble.opacity = 0; bubble.isHidden = false
         let animation = CAKeyframeAnimation(keyPath: "opacity")
-        animation.values = [0, 1, 1, 0]
+        animation.values = [Float(0), Float(1), Float(1), Float(0)]
         animation.keyTimes = [0, 0.06, 0.86, 1]
         animation.duration = 2.8
         bubble.add(animation, forKey: "speech")
