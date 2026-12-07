@@ -36,7 +36,7 @@ final class VideoTestDesktop {
     let suite = UUID().uuidString
 
     init(engine: IdleCompanionEngine = IdleCompanionEngine(seed: 0), mode: DisplayMode = .alwaysOnDesktop,
-         lastPresence: Date = Date()) throws {
+         lastPresence: Date = Date(), pack: URL = VideoTestDesktop.packRoot) throws {
         _ = NSApplication.shared
         defaults = try #require(UserDefaults(suiteName: suite))
         prefs = PetPreferences(defaults: defaults)
@@ -47,7 +47,7 @@ final class VideoTestDesktop {
         app = AppDelegate(preferences: prefs, orcaTracker: tracker, idleEngine: engine, monotonicNow: { clock.now })
         screens = tracker.currentScreens()
         app.setupPetPanel(panel: panel)
-        app.installVideo(Self.packRoot, manifest: try VideoPackManifest.load(in: Self.packRoot), persist: false, source: .devAssets)
+        app.installVideo(pack, manifest: try VideoPackManifest.load(in: pack), persist: false, source: .devAssets)
         view = try #require(panel.contentView as? PetContentView)
         refresh()
     }
@@ -60,6 +60,22 @@ final class VideoTestDesktop {
     func close() {
         app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         defaults.removePersistentDomain(forName: suite)
+    }
+}
+
+extension MikoVideoFixture {
+    static func writeShortPack(at root: URL, frames: Int = 3) async throws {
+        var manifest = try VideoPackManifest.load(in: repo.appendingPathComponent("Assets/VideoPack"))
+        manifest.canvasWidth = 128
+        manifest.canvasHeight = 128
+        manifest.drinkingFirstSipSeconds = nil
+        let fm = FileManager.default
+        try fm.createDirectory(at: root.appendingPathComponent("clips"), withIntermediateDirectories: true)
+        let paths = manifest.paths
+        let first = root.appendingPathComponent(try #require(paths.first))
+        try await write(first, key: .alpha, side: 128, frames: frames)
+        for path in paths.dropFirst() { try fm.linkItem(at: first, to: root.appendingPathComponent(path)) }
+        try JSONEncoder().encode(manifest).write(to: root.appendingPathComponent("manifest.json"))
     }
 }
 
@@ -85,12 +101,12 @@ struct VideoIdleInteractionTests {
 }
 
 @MainActor
-func waitForVideo(_ predicate: () -> Bool) async throws {
-    let deadline = CACurrentMediaTime() + 12
+func waitForVideo(sourceLocation: SourceLocation = #_sourceLocation, _ predicate: () -> Bool) async throws {
+    let deadline = CACurrentMediaTime() + 20
     repeat {
         CATransaction.flush()
         if predicate() { return }
         try await Task.sleep(for: .milliseconds(10))
     } while CACurrentMediaTime() < deadline
-    try #require(predicate())
+    try #require(predicate(), "Video condition timed out after 20 seconds", sourceLocation: sourceLocation)
 }

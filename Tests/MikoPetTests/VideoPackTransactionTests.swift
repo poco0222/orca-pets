@@ -6,6 +6,7 @@ import MikoVideoCore
 @testable import MikoPet
 import Testing
 
+@Suite(.serialized)
 struct VideoPackTransactionTests: Sendable {
     private var fm: FileManager { .default }
 
@@ -42,7 +43,7 @@ struct VideoPackTransactionTests: Sendable {
         try fm.createDirectory(at: rejected, withIntermediateDirectories: true)
         let bundled = candidate == "unavailable" ? dir.appendingPathComponent("missing-bundle") : VideoTestDesktop.packRoot
         let saved = dir.appendingPathComponent("saved-pack")
-        if candidate == "saved" { try fm.copyItem(at: VideoTestDesktop.packRoot, to: saved) }
+        if candidate == "saved" { try await MikoVideoFixture.writeShortPack(at: saved) }
         let suite = UUID().uuidString, defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let prefs = PetPreferences(defaults: defaults)

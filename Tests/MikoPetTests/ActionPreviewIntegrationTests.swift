@@ -179,18 +179,10 @@ struct ActionPreviewIntegrationTests {
     @Test func everyPreviewModeDrivesNativePlayersWhileDockIsHidden() async throws {
         let scene = try VideoTestDesktop(mode: .dockToOrca)
         defer { scene.close() }
-        var manifest = try VideoPackManifest.load(in: VideoTestDesktop.packRoot)
-        manifest.canvasWidth = 128
-        manifest.canvasHeight = 128
-        manifest.drinkingFirstSipSeconds = nil
         let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
-        try fm.createDirectory(at: root.appendingPathComponent("clips"), withIntermediateDirectories: true)
-        let source = root.appendingPathComponent(manifest.paths[0])
-        try await MikoVideoFixture.write(source, key: .alpha, side: 128, frames: 6)
-        for path in manifest.paths.dropFirst() { try fm.linkItem(at: source, to: root.appendingPathComponent(path)) }
-        try JSONEncoder().encode(manifest).write(to: root.appendingPathComponent("manifest.json"))
-        scene.app.installVideo(root, manifest: manifest, persist: false)
+        try await MikoVideoFixture.writeShortPack(at: root, frames: 6)
+        scene.app.installVideo(root, manifest: try VideoPackManifest.load(in: root), persist: false)
         let main = try #require(scene.view.video)
         let settings = try #require(scene.app.settingsController(on: nil))
         let items = try #require(settings.model.snapshot.catalog?.items)

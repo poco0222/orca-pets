@@ -5,6 +5,7 @@ import Testing
 import MikoVideoCore
 @testable import MikoVideo
 
+@Suite(.serialized)
 struct CompanionJournalTests {
     private func snapshot(_ rows: [[String: Any]], truncated: Bool = false) throws -> OrcaWorktreePSSnapshot {
         let data = try JSONSerialization.data(withJSONObject: ["ok": true, "result": ["truncated": truncated, "worktrees": rows]])
@@ -66,7 +67,10 @@ struct CompanionJournalTests {
     }
 
     @MainActor @Test func liveEdgesPreferencesAndRealMenus() async throws {
-        let scene = try VideoTestDesktop()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await MikoVideoFixture.writeShortPack(at: root)
+        let scene = try VideoTestDesktop(pack: root)
         defer { scene.close() }
         let app = scene.app, prefs = scene.prefs
         let model = try #require(app.settingsController(on: nil)?.model)
