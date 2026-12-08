@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import MikoPetCore
+import MikoSpeedCore
 import MikoVideoCore
 import MikoVideo
 
@@ -33,9 +34,18 @@ struct SettingsSnapshot: Equatable {
     let audioHintEnabled: Bool
     let hasGreetingHistory: Bool
     let journal: CompanionJournalSnapshot
+    var speedEnabled: Bool = false
+    var speedSuspended: Bool = false
+    var speedConfig: SpeedMonitorConfig = SpeedMonitorConfig()
+    var speedSnapshot: SpeedSnapshot = .empty
+    var speedImportFeedback: SpeedImportFeedback? = nil
 
     var syncTitle: String {
         strings.syncStatusTitle(syncStatus, isPaused: syncPaused)
+    }
+
+    var speedStrings: SpeedStrings {
+        SpeedStrings(language: strings.language)
     }
 }
 
@@ -46,12 +56,16 @@ enum SettingsCommand {
     case requestAX, axSettings, checkAX
     case audioHint(Bool), clearGreetingHistory, recordJournal(Bool), clearJournal
     case preview(VideoPreviewItem), choosePack, importClip, restorePack, tempo(VideoPlaybackTempo), bubbles(Bool)
+    case speedEnabled(Bool), speedSource(SpeedSourceKind, Bool), speedHoldSeconds(Double)
+    case speedUpsertRemoteHost(SpeedRemoteHostConfig), speedRemoveRemoteHost(String), speedToggleRemoteHost(String, Bool)
+    case speedReconnectRemotes, speedImportLegacyConfig
 }
 
 @MainActor
 final class SettingsViewModel: ObservableObject {
     @Published private(set) var snapshot: SettingsSnapshot
     @Published var selectedPage: SettingsPage = .general
+    @Published var editingRemoteHost: RemoteHostEditorMode?
     let send: (SettingsCommand) -> Void
 
     init(snapshot: SettingsSnapshot, send: @escaping (SettingsCommand) -> Void) {
@@ -65,12 +79,13 @@ final class SettingsViewModel: ObservableObject {
 }
 
 enum SettingsPage: CaseIterable {
-    case general, orca, privacy, animations
+    case general, orca, tokenSpeed, privacy, animations
 
     var title: SettingsText {
         switch self {
         case .general: .general
         case .orca: .orca
+        case .tokenSpeed: .tokenSpeed
         case .privacy: .privacy
         case .animations: .animations
         }
@@ -80,6 +95,7 @@ enum SettingsPage: CaseIterable {
         switch self {
         case .general: ("gearshape.fill", .gray)
         case .orca: ("arrow.triangle.2.circlepath", .teal)
+        case .tokenSpeed: ("speedometer", .blue)
         case .privacy: ("hand.raised.fill", .indigo)
         case .animations: ("sparkles", .orange)
         }
@@ -169,6 +185,7 @@ struct SettingsDetail: View {
     let page: SettingsPage
     private var state: SettingsSnapshot { model.snapshot }
     private var strings: AppStrings { state.strings }
+    private var speedStrings: SpeedStrings { state.speedStrings }
 
     var body: some View {
         Group {
@@ -179,6 +196,7 @@ struct SettingsDetail: View {
                     switch page {
                     case .general: general
                     case .orca: orca
+                    case .tokenSpeed: tokenSpeed
                     case .privacy: privacy
                     case .animations: EmptyView()
                     }
@@ -189,6 +207,20 @@ struct SettingsDetail: View {
         .toggleStyle(.switch)
         .id(page)
         .environment(\.locale, Locale(identifier: strings.language.rawValue))
+        .sheet(item: $model.editingRemoteHost) { mode in
+            RemoteHostEditorSheet(
+                strings: speedStrings,
+                editor: mode.editor,
+                isEditing: mode.isEditing,
+                onSave: { host in
+                    model.send(.speedUpsertRemoteHost(host))
+                    model.editingRemoteHost = nil
+                },
+                onCancel: {
+                    model.editingRemoteHost = nil
+                }
+            )
+        }
     }
 
     private func binding<T>(_ value: T, _ command: @escaping (T) -> SettingsCommand) -> Binding<T> {
@@ -267,6 +299,150 @@ struct SettingsDetail: View {
                 Text(strings.focusedWorkspaceOnly).tag(AgentScope.focusedWorkspace)
             }
         } header: { Text(strings[.sync]) } footer: { Text(strings[.syncHelp]) }
+    }
+
+    @ViewBuilder private var tokenSpeed: some View {
+        Section {
+            Toggle(speedStrings.enableToggle, isOn: binding(state.speedEnabled, SettingsCommand.speedEnabled))
+            statusRow(speedStrings.monitorStatusLabel, speedStatusSummary.text, speedStatusSummary.color)
+        } header: { Text(speedStrings.enableSectionHeader) } footer: {
+            Text(speedStrings.enableSectionFooter)
+        }
+
+        Section {
+            ForEach(SpeedSourceKind.allCases, id: \.self) { source in
+                Toggle(source.displayName, isOn: Binding(
+                    get: { state.speedConfig.enabledSources.contains(source) },
+                    set: { model.send(.speedSource(source, $0)) }
+                ))
+            }
+            let clampedHoldSec = Int((Double(state.speedConfig.clampedHoldMs) / 1000.0).rounded())
+            Stepper(
+                value: Binding(
+                    get: { clampedHoldSec },
+                    set: { model.send(.speedHoldSeconds(Double(max(0, min(Int(SpeedMonitorConfig.maxHoldSeconds), $0))))) }
+                ),
+                in: 0...Int(SpeedMonitorConfig.maxHoldSeconds),
+                step: 5
+            ) {
+                LabeledContent(speedStrings.holdSecondsLabel, value: speedStrings.holdSecondsValue(clampedHoldSec))
+            }
+        } header: { Text(speedStrings.localSourcesHeader) } footer: {
+            Text(speedStrings.localSourcesFooter)
+        }
+
+        Section {
+            if state.speedConfig.remoteHosts.isEmpty {
+                Text(speedStrings.noRemoteHosts)
+                    .foregroundStyle(.secondary)
+            } else {
+                let statusKeys = resolvedRemoteDisplayKeys(for: state.speedConfig.remoteHosts)
+                ForEach(state.speedConfig.remoteHosts) { host in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Toggle(isOn: Binding(
+                                get: { host.enabled },
+                                set: { model.send(.speedToggleRemoteHost(host.id, $0)) }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(host.name.isEmpty ? "SSH" : host.name)
+                                    Text(host.port == 22 ? host.destination : "\(host.destination):\(host.port)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Button(speedStrings.editButton) {
+                                model.editingRemoteHost = RemoteHostEditorMode(existing: host)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            Button(speedStrings.removeButton, role: .destructive) {
+                                model.send(.speedRemoveRemoteHost(host.id))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        if state.speedEnabled && !state.speedSuspended && host.enabled,
+                           let key = statusKeys[host.id],
+                           let status = state.speedSnapshot.remoteStatuses[key] {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(remoteStatusColor(status))
+                                    .frame(width: 7, height: 7)
+                                    .accessibilityHidden(true)
+                                Text(speedStrings.remoteStatusTitle(status))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            HStack {
+                Button(speedStrings.addRemoteHost) {
+                    model.editingRemoteHost = RemoteHostEditorMode(existing: nil)
+                }
+                if state.speedEnabled && !state.speedSuspended && state.speedConfig.remoteHosts.contains(where: \.enabled) {
+                    Button(speedStrings.reconnectRemotes) {
+                        model.send(.speedReconnectRemotes)
+                    }
+                }
+            }
+        } header: { Text(speedStrings.remoteHostsHeader) } footer: {
+            Text(speedStrings.remoteHostsFooter)
+        }
+
+        Section {
+            Button(speedStrings.importLegacyButton) {
+                model.send(.speedImportLegacyConfig)
+            }
+            if let feedback = state.speedImportFeedback {
+                Text(speedStrings.importFeedbackTitle(feedback))
+                    .font(.caption)
+                    .foregroundStyle(feedback.isError ? .orange : .secondary)
+            }
+        } header: { Text(speedStrings.migrationHeader) } footer: {
+            Text(speedStrings.migrationFooter)
+        }
+    }
+
+    private var speedStatusSummary: (text: String, color: Color) {
+        guard state.speedEnabled else { return (speedStrings.statusOff, .secondary) }
+        if state.speedSuspended { return (speedStrings.statusPaused, .orange) }
+        let snap = state.speedSnapshot
+        if snap.generatingCount > 0 {
+            let rate = snap.liveOutputRate > 0 ? SpeedFormat.speed(snap.liveOutputRate) : "…"
+            return (speedStrings.statusGenerating(rate, count: snap.generatingCount, estimated: snap.isEstimated), .green)
+        }
+        if snap.holdRemainingMs > 0, let last = snap.lastTurn {
+            return (speedStrings.statusHolding(SpeedFormat.speed(last.outputRate)), .green)
+        }
+        return (speedStrings.statusIdle, .green)
+    }
+
+    private func remoteStatusColor(_ status: SpeedRemoteHostStatus) -> Color {
+        switch status {
+        case .connected: .green
+        case .connecting: .orange
+        case .disconnected: .red
+        }
+    }
+
+    private func resolvedRemoteDisplayKeys(for hosts: [SpeedRemoteHostConfig]) -> [String: String] {
+        var used: Set<String> = ["local"]
+        var keys: [String: String] = [:]
+        for host in hosts where host.enabled {
+            let base = host.name.isEmpty ? "SSH" : host.name
+            var name = base
+            var suffix = 2
+            while !used.insert(name).inserted {
+                name = "\(base) (\(suffix))"
+                suffix += 1
+            }
+            keys[host.id] = name
+        }
+        return keys
     }
 
     private var syncColor: Color {
@@ -535,5 +711,122 @@ struct SettingsDetail: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+    }
+}
+
+@MainActor
+final class RemoteHostEditorModel: ObservableObject {
+    let existingId: String?
+    @Published var name: String
+    @Published var destination: String
+    @Published var portText: String
+    @Published var identityFile: String
+    @Published var claudeProjectsPath: String
+    @Published var enabled: Bool
+
+    init(existing: SpeedRemoteHostConfig?) {
+        existingId = existing?.id
+        name = existing?.name ?? ""
+        destination = existing?.destination ?? ""
+        portText = String(existing?.port ?? 22)
+        identityFile = existing?.identityFile ?? ""
+        claudeProjectsPath = existing?.claudeProjectsPath ?? "~/.claude/projects"
+        enabled = existing?.enabled ?? true
+    }
+
+    var trimmedDestination: String {
+        destination.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var parsedPort: Int? {
+        guard let value = Int(portText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (1...65535).contains(value) else { return nil }
+        return value
+    }
+
+    var canSave: Bool {
+        SpeedRemoteHostConfig.isValidDestination(trimmedDestination) && parsedPort != nil
+    }
+
+    func buildConfig() -> SpeedRemoteHostConfig? {
+        guard let port = parsedPort, SpeedRemoteHostConfig.isValidDestination(trimmedDestination) else { return nil }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedIdentity = identityFile.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedProjects = claudeProjectsPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SpeedRemoteHostConfig(
+            id: existingId ?? UUID().uuidString,
+            name: trimmedName.isEmpty ? trimmedDestination : trimmedName,
+            destination: trimmedDestination,
+            port: port,
+            identityFile: trimmedIdentity.isEmpty ? nil : trimmedIdentity,
+            claudeProjectsPath: trimmedProjects.isEmpty ? "~/.claude/projects" : trimmedProjects,
+            enabled: enabled
+        )
+    }
+}
+
+@MainActor
+struct RemoteHostEditorMode: Identifiable {
+    let id: String
+    let isEditing: Bool
+    let editor: RemoteHostEditorModel
+
+    init(existing: SpeedRemoteHostConfig?) {
+        id = existing?.id ?? "add-\(UUID().uuidString)"
+        isEditing = existing != nil
+        editor = RemoteHostEditorModel(existing: existing)
+    }
+}
+
+private struct RemoteHostEditorSheet: View {
+    let strings: SpeedStrings
+    @ObservedObject var editor: RemoteHostEditorModel
+    let isEditing: Bool
+    let onSave: (SpeedRemoteHostConfig) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(isEditing ? strings.editRemoteSheetTitle : strings.addRemoteSheetTitle)
+                .font(.headline)
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 8)
+
+            Form {
+                TextField(strings.hostNameField, text: $editor.name)
+                TextField(strings.hostDestinationField, text: $editor.destination, prompt: Text(strings.hostDestinationPlaceholder))
+                TextField(strings.hostPortField, text: $editor.portText)
+                TextField(strings.hostIdentityField, text: $editor.identityFile, prompt: Text(strings.hostIdentityPlaceholder))
+                TextField(strings.hostProjectsPathField, text: $editor.claudeProjectsPath)
+                Toggle(strings.hostEnabledToggle, isOn: $editor.enabled)
+            }
+            .formStyle(.grouped)
+
+            if !editor.trimmedDestination.isEmpty && !editor.canSave {
+                Text(strings.invalidDestinationHint)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+            }
+
+            HStack {
+                Spacer()
+                Button(strings.cancelButton, role: .cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button(strings.saveButton) {
+                    if let host = editor.buildConfig() {
+                        onSave(host)
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(!editor.canSave)
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
+        }
+        .frame(width: 440)
     }
 }

@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import MikoPetCore
+import MikoSpeedCore
 import MikoVideoCore
 import MikoVideo
 import UniformTypeIdentifiers
@@ -14,6 +15,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let orcaPoller: OrcaStatePoller
     private let keyboardController: KeyboardSyncController
     private let accessibilityController: AccessibilityTrackingController
+    private let legacySpeedConfigURL: URL
+    private let speedMonitorFactory: ((@escaping @Sendable (SpeedSnapshot) -> Void) -> SpeedMonitor)?
+    private(set) var speedMonitor: SpeedMonitor?
+    private lazy var speedMenuSection: SpeedMenuSectionController = {
+        let controller = SpeedMenuSectionController()
+        controller.configureReconnect(target: self, action: #selector(reconnectSpeedRemotes))
+        return controller
+    }()
+    private var hasCreatedSpeedMenuSection = false
+    private(set) var speedSnapshot: SpeedSnapshot = .empty
+    private var lastRenderedSpeedTitle: SpeedStatusBarPresentation?
+    private var lastSyncedSpeedContext: SpeedMonitorContext?
+    private var lastSyncedSpeedConfig: SpeedMonitorConfig?
+    private var lastObservedSpeedSuspended: Bool?
+    private(set) var speedSyncForwardCountForTesting = 0
+    private var isStatusMenuOpen = false
+    private(set) var speedImportFeedback: SpeedImportFeedback?
+    private var statusBarUsesSymbol = false
+    private let speedActiveAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .medium),
+        .foregroundColor: NSColor.labelColor,
+    ]
+    private let speedDimmedAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular),
+        .foregroundColor: NSColor.secondaryLabelColor,
+    ]
 
     var currentAnimation: PetStateName { stateController.currentAnimation }
     private var stateController = PetStateController(baseState: .idle)
@@ -95,7 +122,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
              searchFrom: [URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
                           URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()]),
          monotonicNow: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         isSettingsWindowUnoccluded: @escaping @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }) {
+         isSettingsWindowUnoccluded: @escaping @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) },
+         legacySpeedConfigURL: URL = SpeedMonitorConfig.legacyTokSpeedConfigURL,
+         speedMonitorFactory: ((@escaping @Sendable (SpeedSnapshot) -> Void) -> SpeedMonitor)? = nil) {
         self.resolver = resolver
         self.orcaTracker = orcaTracker
         self.orcaPoller = orcaPoller
@@ -105,6 +134,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.monotonicNow = monotonicNow
         self.isSettingsWindowUnoccluded = isSettingsWindowUnoccluded
         self.preferences = preferences
+        self.legacySpeedConfigURL = legacySpeedConfigURL
+        self.speedMonitorFactory = speedMonitorFactory
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -119,10 +150,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupOrcaPolling()
         setupDeviceMonitors()
         setupOrcaTracking()
+        syncSpeedMonitor()
         resolveVideo()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        speedMonitor?.stopSync()
+        speedMonitor = nil
+        lastSyncedSpeedContext = nil
+        lastSyncedSpeedConfig = nil
+        lastObservedSpeedSuspended = nil
         videoRequest = UUID()
         stopVideoDebounce()
         settingsWindow?.closePreview()
@@ -154,8 +191,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ) {
                 symbol.isTemplate = true
                 button.image = symbol
+                button.imagePosition = .imageOnly
+                statusBarUsesSymbol = true
             } else {
                 button.title = "Miko"
+                statusBarUsesSymbol = false
             }
             button.toolTip = "MikoPet"
         }
@@ -164,7 +204,152 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         item.menu = menu
         statusItem = item
+        renderStatusItemButton()
         installApplicationCommands()
+    }
+
+    func setupSpeedMonitor() {
+        guard speedMonitor == nil else { return }
+        let onSnapshot: @Sendable (SpeedSnapshot) -> Void = { [weak self] snapshot in
+            // DispatchQueue.main drains in kCFRunLoopCommonModes (including NSEventTrackingRunLoopMode),
+            // so both the menu bar title and open unified menu refresh live while tracking the menu.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.handleSpeedSnapshot(snapshot)
+                }
+            }
+        }
+        speedMonitor = speedMonitorFactory?(onSnapshot) ?? SpeedMonitor(onSnapshot: onSnapshot)
+    }
+
+    private var isSpeedSuspended: Bool {
+        orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep
+    }
+
+    private var currentSpeedStrings: SpeedStrings {
+        SpeedStrings(language: preferences.language.resolved())
+    }
+
+    func syncSpeedMonitor(configChanged: Bool = false) {
+        let context = SpeedMonitorContext(
+            isEnabled: preferences.isSpeedMonitorEnabled,
+            isScreenLocked: orcaTracker.isScreenLocked,
+            isSystemAsleep: orcaTracker.isSystemAsleep
+        )
+        lastObservedSpeedSuspended = isSpeedSuspended
+
+        if !configChanged, lastSyncedSpeedContext == context {
+            return
+        }
+
+        if !context.isEnabled {
+            lastSyncedSpeedContext = context
+            lastSyncedSpeedConfig = nil
+            if let monitor = speedMonitor {
+                speedSyncForwardCountForTesting += 1
+                monitor.stopSync()
+                speedMonitor = nil
+            }
+            speedSnapshot = .empty
+            renderStatusItemButton()
+            if isStatusMenuOpen, hasCreatedSpeedMenuSection, let menu = statusItem?.menu {
+                speedMenuSection.detach(from: menu)
+            }
+            return
+        }
+
+        if !SpeedRunPolicy.shouldRun(for: context) {
+            lastSyncedSpeedContext = context
+            if let monitor = speedMonitor {
+                speedSyncForwardCountForTesting += 1
+                monitor.update(context: context, config: lastSyncedSpeedConfig ?? SpeedMonitorConfig())
+            }
+            speedSnapshot = .empty
+            renderStatusItemButton()
+            if isStatusMenuOpen, let menu = statusItem?.menu {
+                hasCreatedSpeedMenuSection = true
+                speedMenuSection.reconcile(
+                    in: menu,
+                    snapshot: speedSnapshot,
+                    suspended: isSpeedSuspended,
+                    strings: currentSpeedStrings,
+                    allowWidthResize: false
+                )
+            }
+            return
+        }
+
+        let config = preferences.speedMonitorConfig
+        if lastSyncedSpeedContext == context && lastSyncedSpeedConfig == config && speedMonitor != nil {
+            return
+        }
+        lastSyncedSpeedContext = context
+        lastSyncedSpeedConfig = config
+        if speedMonitor == nil {
+            setupSpeedMonitor()
+        }
+        speedSyncForwardCountForTesting += 1
+        speedMonitor?.update(context: context, config: config)
+        renderStatusItemButton()
+        if isStatusMenuOpen, let menu = statusItem?.menu {
+            hasCreatedSpeedMenuSection = true
+            speedMenuSection.reconcile(
+                in: menu,
+                snapshot: speedSnapshot,
+                suspended: isSpeedSuspended,
+                strings: currentSpeedStrings,
+                allowWidthResize: false
+            )
+        }
+    }
+
+    func handleSpeedSnapshot(_ snapshot: SpeedSnapshot) {
+        let context = SpeedMonitorContext(
+            isEnabled: preferences.isSpeedMonitorEnabled,
+            isScreenLocked: orcaTracker.isScreenLocked,
+            isSystemAsleep: orcaTracker.isSystemAsleep
+        )
+        speedSnapshot = SpeedRunPolicy.shouldRun(for: context) ? snapshot : .empty
+        renderStatusItemButton()
+        if isStatusMenuOpen, preferences.isSpeedMonitorEnabled, let menu = statusItem?.menu {
+            hasCreatedSpeedMenuSection = true
+            speedMenuSection.reconcile(
+                in: menu,
+                snapshot: speedSnapshot,
+                suspended: isSpeedSuspended,
+                strings: currentSpeedStrings,
+                allowWidthResize: false
+            )
+        }
+        if settingsWindow?.currentPage == .tokenSpeed {
+            updateSettingsWindow()
+        }
+    }
+
+    private func renderStatusItemButton() {
+        guard let button = statusItem?.button else { return }
+        let presentation = SpeedStatusBarPresentation.resolve(
+            enabled: preferences.isSpeedMonitorEnabled,
+            suspended: isSpeedSuspended,
+            snapshot: speedSnapshot
+        )
+        if lastRenderedSpeedTitle == presentation { return }
+        lastRenderedSpeedTitle = presentation
+        if let presentation {
+            if statusBarUsesSymbol { button.imagePosition = .imageLeading }
+            button.attributedTitle = NSAttributedString(
+                string: presentation.text,
+                attributes: presentation.dimmed ? speedDimmedAttrs : speedActiveAttrs
+            )
+        } else {
+            if statusBarUsesSymbol { button.imagePosition = .imageOnly }
+            button.attributedTitle = NSAttributedString(string: statusBarUsesSymbol ? "" : "Miko")
+        }
+        button.needsDisplay = true
+    }
+
+    @objc private func reconnectSpeedRemotes() {
+        speedMonitor?.reconnectRemotes()
     }
 
     func setupPetPanel(panel: PetPanel? = nil) {
@@ -988,7 +1173,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         spaceChanged: Bool = false,
         precomputedDockResolution: DockResolution? = nil
     ) {
-        settingsWindow?.setPreviewSuspended(orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep)
+        let lockedOrAsleepNow = orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep
+        settingsWindow?.setPreviewSuspended(lockedOrAsleepNow)
+        if lastObservedSpeedSuspended != lockedOrAsleepNow {
+            syncSpeedMonitor()
+            if settingsWindow?.currentPage == .tokenSpeed {
+                updateSettingsWindow()
+            }
+        }
         guard let panel else { return }
         isRefreshingPlacement = true
         defer { isRefreshingPlacement = false }
@@ -1207,7 +1399,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          keyboardStatus: keyboardController.status, keyboardPathHint: inputMonitoringSettingsFallbackHint,
                          axEnabled: preferences.isAccessibilityTrackingEnabled, axStatus: accessibilityController.status,
                          axPathHint: accessibilitySettingsFallbackHint, audioHintEnabled: preferences.isAudioHintEnabled,
-                         hasGreetingHistory: preferences.hasGreetingHistory, journal: preferences.companionJournal)
+                         hasGreetingHistory: preferences.hasGreetingHistory, journal: preferences.companionJournal,
+                         speedEnabled: preferences.isSpeedMonitorEnabled, speedSuspended: isSpeedSuspended,
+                         speedConfig: preferences.speedMonitorConfig, speedSnapshot: speedSnapshot,
+                         speedImportFeedback: speedImportFeedback)
     }
 
     private func updateSettingsWindow() {
@@ -1230,6 +1425,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.onFocus = { [weak self] in
             self?.keyboardController.refreshPermissionStatus()
             self?.accessibilityController.refreshPermissionStatus()
+        }
+        controller.onPageChanged = { [weak self] in
+            guard let self else { return }
+            if self.settingsWindow?.currentPage == .tokenSpeed,
+               self.preferences.isSpeedMonitorEnabled, !self.isSpeedSuspended,
+               let latest = self.speedMonitor?.currentSnapshot() {
+                self.speedSnapshot = latest
+            }
+            self.updateSettingsWindow()
         }
         controller.onPreviewChanged = { [weak self] in self?.updateSettingsWindow() }
         controller.onClose = { [weak self] frame in
@@ -1260,10 +1464,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func closeSettings() { NSApp.keyWindow?.performClose(nil) }
 
-    func menuNeedsUpdate(_ menu: NSMenu) { populateMenu(menu) }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === statusItem?.menu {
+            populateUnifiedStatusMenu(menu)
+        } else {
+            populateMenu(menu)
+        }
+    }
 
-    private func populateMenu(_ menu: NSMenu) {
+    func menuWillOpen(_ menu: NSMenu) {
+        if menu === statusItem?.menu {
+            isStatusMenuOpen = true
+        }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if menu === statusItem?.menu {
+            isStatusMenuOpen = false
+        }
+    }
+
+    func populateUnifiedStatusMenu(_ menu: NSMenu, refreshFromMonitor: Bool = true) {
+        if preferences.isSpeedMonitorEnabled {
+            if refreshFromMonitor {
+                if !isSpeedSuspended, let latest = speedMonitor?.currentSnapshot() {
+                    speedSnapshot = latest
+                } else if isSpeedSuspended {
+                    speedSnapshot = .empty
+                }
+            }
+            renderStatusItemButton()
+            hasCreatedSpeedMenuSection = true
+            speedMenuSection.reconcile(
+                in: menu,
+                snapshot: speedSnapshot,
+                suspended: isSpeedSuspended,
+                strings: currentSpeedStrings,
+                allowWidthResize: !isStatusMenuOpen
+            )
+            let mikoStart = speedMenuSection.managedItemCount
+            while menu.numberOfItems > mikoStart {
+                menu.removeItem(at: mikoStart)
+            }
+            appendMikoMenuItems(to: menu, isStatusMenu: true)
+        } else {
+            if hasCreatedSpeedMenuSection {
+                speedMenuSection.detach(from: menu)
+            }
+            menu.removeAllItems()
+            appendMikoMenuItems(to: menu, isStatusMenu: true)
+        }
+    }
+
+    func populateMenu(_ menu: NSMenu) {
         menu.removeAllItems()
+        appendMikoMenuItems(to: menu, isStatusMenu: false)
+    }
+
+    private func appendMikoMenuItems(to menu: NSMenu, isStatusMenu: Bool) {
         let strings = currentStrings
         if let assetErrorDescription {
             menu.addItem(withTitle: strings.assetErrorTitle, action: nil, keyEquivalent: "").isEnabled = false
@@ -1274,7 +1532,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(withTitle: title, action: nil, keyEquivalent: "").isEnabled = false
         }
         let settings = commandItem(strings[.openSettings], #selector(openSettings(_:)), key: ",")
-        settings.representedObject = menu === statusItem?.menu ? statusItem?.button?.window?.screen : panel?.screen
+        settings.representedObject = isStatusMenu ? statusItem?.button?.window?.screen : panel?.screen
         menu.addItem(settings)
         menu.addItem(.separator())
         menu.addItem(commandItem(manuallyHidden ? strings.showMiko : strings.hideMiko, #selector(toggleManualVisibility)))
@@ -1302,6 +1560,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case let .language(language):
             preferences.language = language
             installApplicationCommands()
+            if isStatusMenuOpen, preferences.isSpeedMonitorEnabled, let menu = statusItem?.menu {
+                hasCreatedSpeedMenuSection = true
+                speedMenuSection.reconcile(
+                    in: menu,
+                    snapshot: speedSnapshot,
+                    suspended: isSpeedSuspended,
+                    strings: currentSpeedStrings,
+                    allowWidthResize: false
+                )
+            }
         case let .scope(scope): setAgentScope(scope)
         case let .sync(enabled): if enabled == preferences.isOrcaSyncPaused { toggleOrcaSyncPaused() }
         case let .keyboard(enabled): if enabled != preferences.isKeyboardSyncEnabled { toggleKeyboardSync() }
@@ -1333,6 +1601,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case let .bubbles(value):
             preferences.showsSpeechBubble = value
             petView?.video?.showsSpeechBubble = value
+        case let .speedEnabled(enabled):
+            if preferences.isSpeedMonitorEnabled != enabled {
+                preferences.isSpeedMonitorEnabled = enabled
+                syncSpeedMonitor()
+            }
+        case let .speedSource(source, enabled):
+            var config = preferences.speedMonitorConfig
+            var set = Set(config.enabledSources)
+            if enabled { set.insert(source) } else { set.remove(source) }
+            config.enabledSources = SpeedSourceKind.allCases.filter { set.contains($0) }
+            preferences.speedMonitorConfig = config
+            syncSpeedMonitor(configChanged: true)
+        case let .speedHoldSeconds(seconds):
+            var config = preferences.speedMonitorConfig
+            config.holdSeconds = min(max(0, seconds), SpeedMonitorConfig.maxHoldSeconds)
+            preferences.speedMonitorConfig = config
+            syncSpeedMonitor(configChanged: true)
+        case let .speedUpsertRemoteHost(host):
+            guard SpeedRemoteHostConfig.isValidDestination(host.destination), (1...65535).contains(host.port) else { break }
+            var config = preferences.speedMonitorConfig
+            if let idx = config.remoteHosts.firstIndex(where: { $0.id == host.id }) {
+                config.remoteHosts[idx] = host
+            } else {
+                config.remoteHosts.append(host)
+            }
+            preferences.speedMonitorConfig = config
+            syncSpeedMonitor(configChanged: true)
+        case let .speedRemoveRemoteHost(id):
+            var config = preferences.speedMonitorConfig
+            config.remoteHosts.removeAll { $0.id == id }
+            preferences.speedMonitorConfig = config
+            syncSpeedMonitor(configChanged: true)
+        case let .speedToggleRemoteHost(id, enabled):
+            var config = preferences.speedMonitorConfig
+            if let idx = config.remoteHosts.firstIndex(where: { $0.id == id }) {
+                config.remoteHosts[idx].enabled = enabled
+                preferences.speedMonitorConfig = config
+                syncSpeedMonitor(configChanged: true)
+            }
+        case .speedReconnectRemotes:
+            reconnectSpeedRemotes()
+        case .speedImportLegacyConfig:
+            importLegacySpeedConfig()
+        }
+    }
+
+    private func importLegacySpeedConfig() {
+        do {
+            let imported = try SpeedMonitorConfig.importLegacyTokSpeedJSON(from: legacySpeedConfigURL)
+            preferences.speedMonitorConfig = imported
+            speedImportFeedback = .imported(
+                sourceCount: imported.enabledSources.count,
+                remoteCount: imported.remoteHosts.count
+            )
+            syncSpeedMonitor(configChanged: true)
+        } catch {
+            switch error {
+            case .fileNotFound:
+                speedImportFeedback = .fileNotFound
+            case .unreadable:
+                speedImportFeedback = .unreadable
+            case .invalidFormat:
+                speedImportFeedback = .invalidFormat
+            }
         }
     }
 

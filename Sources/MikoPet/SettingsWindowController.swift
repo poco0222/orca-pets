@@ -34,6 +34,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     let model: SettingsViewModel
     let preview: ActionPreviewController
     var onFocus: () -> Void = {}
+    var onPageChanged: () -> Void = {}
     var onPreviewChanged: () -> Void = {}
     var onClose: (CGRect) -> Void = { _ in }
     private(set) var currentPage: SettingsPage = .general
@@ -143,6 +144,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         } else {
             preview.deactivate()
         }
+        onPageChanged()
     }
 
     func update(_ snapshot: SettingsSnapshot) {

@@ -1,8 +1,17 @@
 # MikoPet (orca-pets)
 
-MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已全面收敛至**原生 HEVC-with-Alpha 透明视频引擎与内置开箱即用视频包（`Assets/VideoPack/`）**，支持零权限桌面伴随与 Orca 窗口吸附（L0）、Orca 代理状态实时联动、可选键盘敲击节奏与辅助功能窗口增强（L1 / L2）、匿名陪伴手账、分级动作调速、无 `ffmpeg` 原生抠像入库管线，以及**不干扰真实桌宠的设置页内嵌动作预览与 macOS 官方外观切换**（早期 M1–M10 的 2D 图集与 OpenBone 演进记录保留在下方历史里程碑与 Git 历史中）。
+MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已全面收敛至**原生 HEVC-with-Alpha 透明视频引擎与内置开箱即用视频包（`Assets/VideoPack/`）**，支持零权限桌面伴随与 Orca 窗口吸附（L0）、Orca 代理状态实时联动、可选菜单栏 Token 速度监控（Antigravity / Codex / Claude Code 本机与可选远端 SSH）、可选键盘敲击节奏与辅助功能窗口增强（L1 / L2）、匿名陪伴手账、分级动作调速、无 `ffmpeg` 原生抠像入库管线，以及**不干扰真实桌宠的设置页内嵌动作预览与 macOS 官方外观切换**（早期 M1–M10 的 2D 图集与 OpenBone 演进记录保留在下方历史里程碑与 Git 历史中）。
 
 ## 已完成里程碑
+
+### 可选菜单栏 Token 速度监控（迁移整合 TokSpeed）
+
+- **纯值类型白名单测速核心（`Sources/MikoSpeedCore/`）与只读事件驱动采集层（`Sources/MikoPet/Speed/`）**：
+  - 完整迁入 `TokSpeed Lite` 测速能力（保留 MIT 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 归属，打包时随 `LICENSE` 一并写入 `Contents/Resources/`），支持本机 Antigravity / Codex / Claude Code 与可选远端 SSH Claude Code 的 3 秒滑动窗口实时输出速度（`t/s`）、在途参考速度估算、结束后停留展示、模型思考强度校准条、加速档位（`Fast` / `Ultrafast` / `Flex`）与最多 12 行父子代理树。
+  - **严格对齐 MikoPet 隐私与低唤醒红线**：默认关闭且零后台调用（未开启时不创建采集器、队列、监听或定时器）；Codex / Claude Code JSONL 全面改写为嵌套 `Decodable` 白名单解码，消除整行字典反序列化、跨轮原始半行缓存（改按字节偏移重读并跳过超长行）与用户消息文本中断读取；Antigravity 使用非默认只读 SQLite VFS（`mikopet-speed-ro`，绝不创建 WAL/SHM，大 Blob 跳读）；文件路径止步采集层、引擎仅使用进程内不透明 ID；远端 SSH 使用 `BatchMode=yes` 与 `StrictHostKeyChecking=yes`（绝不自动改写 `~/.ssh/known_hosts`），断开原因为结构化枚举、不回显原始 `stderr`；空闲期零周期定时器唤醒（纯 FSEvents 驱动，仅在活跃生成或停留期挂一次性刷新定时器），锁屏/休眠/关闭开关立即彻底停采归零唤醒并清空旧态。
+- **统一状态栏菜单、原生设置页与只读配置导入（`Sources/MikoPet/{MikoPetApp,SettingsView,SettingsWindowController,PetPreferences}.swift`、`Sources/MikoPet/Speed/{SpeedAgentIcons,SpeedMenuViews,SpeedStrings}.swift`、`Sources/MikoPetCore/Localization.swift`）**：
+  - 复用 `MikoPet` 现有唯一状态栏项：未开启时保持原版纯爪印与精简菜单；开启后在爪印旁紧凑显示实时速度（`72 t/s` / `· 68 t/s` / `— t/s`），展开统一菜单顶部就地无闪烁实时刷新速度摘要、最多 12 行代理树与远端主机状态（关闭菜单零行视图刷新开销，桌宠右键菜单保持精简）；隐藏 Miko 或吸附非前台期间菜单栏测速继续常驻，结果不驱动 Miko 动作。
+  - 设置窗口新增中英双语「Token 速度 / Token Speed」页：管理总开关、本机三路来源、结束停留秒数、远端 SSH 主机（增删改/启停/立即重连）以及单向只读导入旧 `~/.config/tokspeed.json`（绝不自动创建或覆写外部 JSON 文件）；详录见 [docs/changes/token-speed-monitor.md](docs/changes/token-speed-monitor.md)。
 
 ### 设置窗口内嵌动作预览、拓宽分栏布局与 macOS 官方外观基准
 
@@ -226,3 +235,4 @@ dist/MikoPet.app/Contents/MacOS/MikoPet --render-video-preview ~/Desktop/miko-vi
 - **L0 零隐私权限即可完整使用核心桌宠**：默认不启用任何辅助功能、输入监控或录屏权限（两项可选能力均默认关闭且零调用）；录屏权限全版本永不请求。
 - **绝不记录、持久化或缓存敏感对话与工具载荷**：永远不写入或缓存 `prompt`、`toolInput`、`lastAssistantMessage` 等内容；辅助功能增强绝不读取窗口标题、文本值或控件子树。
 - **可选键盘同步仅感知敲击节奏**：启用后仅通过 `.listenOnly` 事件监听感知按键触发节拍，绝不读取、记录或上报任何字符、keycode、修饰键或事件时间戳，并在安全输入（密码框等）期间自动静默停用。
+- **可选 Token 速度监控默认关闭且严格白名单只读**：默认关闭且零调用；启用后仅按嵌套 `Decodable` 白名单与只读 SQLite VFS 提取速度与轻量元数据，绝不解码或缓存对话正文、工具入参或本地文件路径，不自动创建 `~/.config/tokspeed.json`，远端 SSH 仅以 `StrictHostKeyChecking=yes` 连接已信任主机且不改写 `~/.ssh/known_hosts`，锁屏、休眠或关闭时彻底停采归零唤醒。

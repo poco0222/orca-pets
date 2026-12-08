@@ -267,7 +267,7 @@ public struct AppStrings: Equatable, Sendable {
 
 public enum SettingsText: CaseIterable, Sendable {
     case videoPack, speed, original, lively, brisk, bubbles, choosePack, importClip, restorePack, builtin, external, sessionPack, noPack, replay, demoEnd, intro, looping, outro, single, finished, fallback, importInProgress
-    case windowTitle, openSettings, closeWindow, general, orca, privacy, animations, hidden
+    case windowTitle, openSettings, closeWindow, general, orca, tokenSpeed, privacy, animations, hidden
     case appearance, mode, position, interface, appearanceMode, language, modeHelp
     case companionDays, headPats, completionsWitnessed, comebacksWitnessed, drinksShared, journalPrivacy
     case dailyContext, greetingHistory, audioHintHelp
@@ -306,6 +306,7 @@ extension AppStrings {
         case .closeWindow: pick(zh: "关闭窗口", en: "Close Window")
         case .general: pick(zh: "常规外观", en: "General")
         case .orca: pick(zh: "Orca 联动", en: "Orca Sync")
+        case .tokenSpeed: pick(zh: "Token 速度", en: "Token Speed")
         case .privacy: pick(zh: "隐私与增强", en: "Privacy & Enhancements")
         case .animations: pick(zh: "动作预览", en: "Animations")
         case .hidden: pick(zh: "已隐藏", en: "Hidden")
