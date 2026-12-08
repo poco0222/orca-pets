@@ -183,7 +183,7 @@ struct ActionPreviewIntegrationTests {
         clock.fire()
         try await waitForVideo { fetcher.requests == 2 }
         fetcher.finish(.success(try snapshot(#"[{"worktreeId":"sample","unread":true,"sidebarStatus":"done"}]"#)))
-        try await waitForVideo { settings.model.snapshot.baseState == .review }
+        try await waitForVideo { settings.model.snapshot.baseState == .review && clock.intervals.count == intervals.count + 1 }
         #expect(prefs.lastVisibleTimestamp == lastVisit.timeIntervalSince1970)
         let beforeClose = clock.intervals
         settings.selectPage(.general)
