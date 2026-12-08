@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import MikoPetCore
+import MikoSpeedCore
 import MikoVideoCore
 
 
@@ -36,6 +37,8 @@ final class PetPreferences {
         static let desktopOriginY = "mikoPet.desktopOriginY"
         static let orcaDockOffsetX = "mikoPet.orcaDockOffsetX"
         static let orcaDockOffsetY = "mikoPet.orcaDockOffsetY"
+        static let isSpeedMonitorEnabled = "mikoPet.isSpeedMonitorEnabled"
+        static let speedMonitorConfig = "mikoPet.speedMonitorConfig"
     }
 
     private let defaults: UserDefaults
@@ -226,6 +229,27 @@ final class PetPreferences {
         set {
             defaults.set(Double(newValue.x), forKey: Key.orcaDockOffsetX)
             defaults.set(Double(newValue.y), forKey: Key.orcaDockOffsetY)
+        }
+    }
+
+    var isSpeedMonitorEnabled: Bool {
+        get { defaults.bool(forKey: Key.isSpeedMonitorEnabled) }
+        set { defaults.set(newValue, forKey: Key.isSpeedMonitorEnabled) }
+    }
+
+    var speedMonitorConfig: SpeedMonitorConfig {
+        get {
+            guard let data = defaults.data(forKey: Key.speedMonitorConfig),
+                  let decoded = try? JSONDecoder().decode(SpeedMonitorConfig.self, from: data)
+            else {
+                return SpeedMonitorConfig()
+            }
+            return decoded
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Key.speedMonitorConfig)
+            }
         }
     }
 }

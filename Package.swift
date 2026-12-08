@@ -28,6 +28,7 @@ let package = Package(
         .macOS(.v14),
     ],
     products: [
+        .library(name: "MikoSpeedCore", targets: ["MikoSpeedCore"]),
         .library(
             name: "MikoPetCore",
             targets: ["MikoPetCore"]
@@ -38,6 +39,7 @@ let package = Package(
         ),
     ],
     targets: [
+        .target(name: "MikoSpeedCore", path: "Sources/MikoSpeedCore"),
         .target(name: "MikoMotion"),
         .target(name: "MikoVideoCore"),
         .target(name: "MikoVideo", dependencies: ["MikoVideoCore", "MikoMotion"]),
@@ -47,12 +49,12 @@ let package = Package(
         ),
         .executableTarget(
             name: "MikoPet",
-            dependencies: ["MikoPetCore", "MikoVideo", "MikoVideoCore"],
+            dependencies: ["MikoPetCore", "MikoSpeedCore", "MikoVideo", "MikoVideoCore"],
             path: "Sources/MikoPet"
         ),
         .testTarget(
             name: "MikoPetTests",
-            dependencies: ["MikoPet", "MikoPetCore", "MikoMotion", "MikoVideo", "MikoVideoCore"],
+            dependencies: ["MikoPet", "MikoPetCore", "MikoSpeedCore", "MikoMotion", "MikoVideo", "MikoVideoCore"],
             path: "Tests/MikoPetTests",
             swiftSettings: testSwiftSettings
         ),

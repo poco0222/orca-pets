@@ -88,6 +88,8 @@ chmod +x "${MACOS_DIR}/${APP_NAME}"
 "${BIN_PATH}" --package-video-pack "${ASSETS_DIR}/VideoPack" "${STAGING_DIR}/VideoPack"
 "${BIN_PATH}" --verify-video-pack "${STAGING_DIR}/VideoPack"
 mv "${STAGING_DIR}/VideoPack" "${RESOURCES_DIR}/VideoPack"
+cp "${REPO_ROOT}/LICENSE" "${RESOURCES_DIR}/LICENSE"
+cp "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" "${RESOURCES_DIR}/THIRD_PARTY_NOTICES.md"
 
 cat > "${CONTENTS_DIR}/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
