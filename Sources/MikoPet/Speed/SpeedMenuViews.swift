@@ -25,6 +25,28 @@ struct SpeedStatusBarPresentation: Equatable, Sendable {
     }
 }
 
+enum SpeedMenuFormatting {
+    static func shortModel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count <= 24 { return trimmed }
+        return String(trimmed.prefix(23)) + "…"
+    }
+
+    struct AgentRowTitle: Equatable, Sendable {
+        let primary: String
+        let hostSuffix: String?
+        let isUnknownModel: Bool
+    }
+
+    static func agentRowTitle(for agent: SpeedAgentSummary, strings: SpeedStrings) -> AgentRowTitle {
+        let modelText = agent.model.map(shortModel).flatMap { $0.isEmpty ? nil : $0 }
+        let prefix = (agent.depth == 0 && agent.isSubagent) ? "↳ " : ""
+        let primary = prefix + (modelText ?? strings.unknownModel)
+        let hostSuffix = agent.host == "local" ? nil : " [\(agent.host)]"
+        return AgentRowTitle(primary: primary, hostSuffix: hostSuffix, isUnknownModel: modelText == nil)
+    }
+}
+
 /// Manages the live-updating Token Speed section at the top of MikoPet's unified status bar menu.
 /// Reconciles custom `NSMenuItem.view` rows in-place while the menu is open so live updates never flicker
 /// and closed menus incur zero row view refreshes.
@@ -284,17 +306,11 @@ private final class SpeedSummaryRowView: NSView {
             let estTag = snapshot.isEstimated ? strings.estimatedTag : ""
             text.append(NSAttributedString(string: "\(strings.liveOutputPrefix)\(rate)", attributes: primaryAttrs))
             text.append(NSAttributedString(string: "\(estTag)\(strings.activeCount(snapshot.generatingCount))", attributes: secondaryAttrs))
-        } else if snapshot.holdRemainingMs > 0, let last = snapshot.lastTurn {
-            let detail = "\(last.sourceLabel) · \(last.outputTokens) tok · \(SpeedFormat.duration(last.durationMs))"
-            text.append(NSAttributedString(string: "\(strings.lastTurnPrefix)\(SpeedFormat.speed(last.outputRate)) t/s ", attributes: primaryAttrs))
-            text.append(NSAttributedString(string: "(\(detail))", attributes: secondaryAttrs))
-        } else if let last = snapshot.lastTurn {
-            let detail = "\(last.sourceLabel) · \(last.outputTokens) tok · \(SpeedFormat.duration(last.durationMs))"
-            text.append(NSAttributedString(string: strings.idleNow, attributes: primaryAttrs))
-            text.append(NSAttributedString(string: strings.previousTurnDetail(rate: SpeedFormat.speed(last.outputRate), detail: detail), attributes: secondaryAttrs))
         } else {
             text.append(NSAttributedString(string: strings.idleNow, attributes: primaryAttrs))
-            text.append(NSAttributedString(string: strings.noRecentOutput, attributes: secondaryAttrs))
+            if snapshot.agents.isEmpty {
+                text.append(NSAttributedString(string: strings.noRecentOutput, attributes: secondaryAttrs))
+            }
         }
 
         if label.attributedStringValue != text {
@@ -306,6 +322,9 @@ private final class SpeedSummaryRowView: NSView {
 
 @MainActor
 private final class SpeedStatusDotView: NSView {
+    private var widthConstraint: NSLayoutConstraint!
+    private var heightConstraint: NSLayoutConstraint!
+
     var color: NSColor? {
         didSet {
             guard oldValue != color else { return }
@@ -314,13 +333,22 @@ private final class SpeedStatusDotView: NSView {
         }
     }
 
+    var diameter: CGFloat {
+        didSet {
+            guard abs(oldValue - diameter) > 0.05 else { return }
+            widthConstraint.constant = diameter
+            heightConstraint.constant = diameter
+            needsDisplay = true
+        }
+    }
+
     init(diameter: CGFloat) {
+        self.diameter = diameter
         super.init(frame: NSRect(x: 0, y: 0, width: diameter, height: diameter))
         translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: diameter),
-            heightAnchor.constraint(equalToConstant: diameter),
-        ])
+        widthConstraint = widthAnchor.constraint(equalToConstant: diameter)
+        heightConstraint = heightAnchor.constraint(equalToConstant: diameter)
+        NSLayoutConstraint.activate([widthConstraint, heightConstraint])
     }
 
     @available(*, unavailable)
@@ -367,8 +395,8 @@ private final class SpeedTreeBranchView: NSView {
         let inset = SpeedAgentRowView.horizontalInset
 
         func stemX(for col: Int) -> CGFloat {
-            let iconCenterOffset: CGFloat = col == 0 ? 7.5 : 6.5
-            return floor(inset + CGFloat(col) * step + iconCenterOffset) + 0.5
+            let dotCenterOffset = SpeedAgentRowView.dotSlotSize / 2
+            return floor(inset + CGFloat(col) * step + dotCenterOffset) + 0.5
         }
 
         NSColor.tertiaryLabelColor.setStroke()
@@ -709,27 +737,22 @@ private final class SpeedTierBadgeView: NSView {
 @MainActor
 private final class SpeedAgentRowView: NSView {
     static let horizontalInset: CGFloat = 14
-    static let indentStep: CGFloat = 17
+    static let indentStep: CGFloat = 15
+    static let dotSlotSize: CGFloat = 10
     private static let height: CGFloat = 26
 
     private let treeView = SpeedTreeBranchView()
-    private let iconContainer = NSView()
-    private let iconView = NSImageView()
-    private let phaseDot = SpeedStatusDotView(diameter: 6.5)
+    private let dotContainer = NSView()
+    private let phaseDot = SpeedStatusDotView(diameter: 7.5)
     private let nameLabel = makeSpeedMenuLabel()
     private let effortBadge = SpeedEffortBadgeView()
     private let speedBadge = SpeedTierBadgeView()
     private let speedLabel = makeSpeedMenuLabel()
 
-    private var iconLeadingConstraint: NSLayoutConstraint!
-    private var iconWidthConstraint: NSLayoutConstraint!
-    private var iconHeightConstraint: NSLayoutConstraint!
-    private var containerWidthConstraint: NSLayoutConstraint!
-    private var containerHeightConstraint: NSLayoutConstraint!
+    private var dotLeadingConstraint: NSLayoutConstraint!
     private var effortLeadingConstraint: NSLayoutConstraint!
     private var speedBadgeLeadingConstraint: NSLayoutConstraint!
 
-    private var lastSource: SpeedSourceKind?
     private var lastDepth: Int = -1
     private var currentDepth: Int = 0
 
@@ -737,11 +760,8 @@ private final class SpeedAgentRowView: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: Self.height))
         autoresizingMask = [.width]
 
-        iconContainer.translatesAutoresizingMaskIntoConstraints = false
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.imageScaling = .scaleProportionallyDown
-        iconContainer.addSubview(iconView)
-        iconContainer.addSubview(phaseDot)
+        dotContainer.translatesAutoresizingMaskIntoConstraints = false
+        dotContainer.addSubview(phaseDot)
 
         speedLabel.alignment = .right
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -750,40 +770,31 @@ private final class SpeedAgentRowView: NSView {
         speedLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         addSubview(treeView)
-        addSubview(iconContainer)
+        addSubview(dotContainer)
         addSubview(nameLabel)
         addSubview(effortBadge)
         addSubview(speedBadge)
         addSubview(speedLabel)
 
-        iconLeadingConstraint = iconContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.horizontalInset)
-        containerWidthConstraint = iconContainer.widthAnchor.constraint(equalToConstant: 18)
-        containerHeightConstraint = iconContainer.heightAnchor.constraint(equalToConstant: 18)
-        iconWidthConstraint = iconView.widthAnchor.constraint(equalToConstant: 15)
-        iconHeightConstraint = iconView.heightAnchor.constraint(equalToConstant: 15)
+        dotLeadingConstraint = dotContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.horizontalInset)
         effortLeadingConstraint = effortBadge.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 0)
         speedBadgeLeadingConstraint = speedBadge.leadingAnchor.constraint(equalTo: effortBadge.trailingAnchor, constant: 0)
 
         NSLayoutConstraint.activate([
             treeView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            treeView.trailingAnchor.constraint(equalTo: iconContainer.leadingAnchor),
+            treeView.trailingAnchor.constraint(equalTo: dotContainer.leadingAnchor),
             treeView.topAnchor.constraint(equalTo: topAnchor),
             treeView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            iconLeadingConstraint,
-            iconContainer.centerYAnchor.constraint(equalTo: centerYAnchor),
-            containerWidthConstraint,
-            containerHeightConstraint,
+            dotLeadingConstraint,
+            dotContainer.centerYAnchor.constraint(equalTo: centerYAnchor),
+            dotContainer.widthAnchor.constraint(equalToConstant: Self.dotSlotSize),
+            dotContainer.heightAnchor.constraint(equalToConstant: Self.dotSlotSize),
 
-            iconView.leadingAnchor.constraint(equalTo: iconContainer.leadingAnchor),
-            iconView.centerYAnchor.constraint(equalTo: iconContainer.centerYAnchor),
-            iconWidthConstraint,
-            iconHeightConstraint,
+            phaseDot.centerXAnchor.constraint(equalTo: dotContainer.centerXAnchor),
+            phaseDot.centerYAnchor.constraint(equalTo: dotContainer.centerYAnchor),
 
-            phaseDot.trailingAnchor.constraint(equalTo: iconContainer.trailingAnchor),
-            phaseDot.bottomAnchor.constraint(equalTo: iconContainer.bottomAnchor),
-
-            nameLabel.leadingAnchor.constraint(equalTo: iconContainer.trailingAnchor, constant: 8),
+            nameLabel.leadingAnchor.constraint(equalTo: dotContainer.trailingAnchor, constant: 7),
             nameLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             effortLeadingConstraint,
@@ -803,28 +814,22 @@ private final class SpeedAgentRowView: NSView {
 
     var preferredWidth: CGFloat {
         let indent = CGFloat(currentDepth) * Self.indentStep
-        let iconW: CGFloat = currentDepth > 0 ? 16 : 18
         let nameW = nameLabel.attributedStringValue.size().width
         let effortW = effortBadge.isHidden ? 0 : (7 + effortBadge.intrinsicContentSize.width)
         let speedBadgeGap: CGFloat = effortBadge.isHidden ? 7 : 5
         let speedBadgeW = speedBadge.isHidden ? 0 : (speedBadgeGap + speedBadge.intrinsicContentSize.width)
         let speedW = speedLabel.attributedStringValue.size().width
-        return Self.horizontalInset * 2 + indent + iconW + 8 + nameW + effortW + speedBadgeW + 16 + speedW + 4
+        return Self.horizontalInset * 2 + indent + Self.dotSlotSize + 7 + nameW + effortW + speedBadgeW + 16 + speedW + 4
     }
 
     func update(agent: SpeedAgentSummary, strings: SpeedStrings) {
         currentDepth = agent.depth
         let isChild = agent.depth > 0
-        let targetIconSize: CGFloat = isChild ? 13 : 15
 
         if lastDepth != agent.depth {
             lastDepth = agent.depth
-            iconLeadingConstraint.constant = Self.horizontalInset + CGFloat(agent.depth) * Self.indentStep
-            containerWidthConstraint.constant = targetIconSize + 3
-            containerHeightConstraint.constant = targetIconSize + 3
-            iconWidthConstraint.constant = targetIconSize
-            iconHeightConstraint.constant = targetIconSize
-            lastSource = nil
+            dotLeadingConstraint.constant = Self.horizontalInset + CGFloat(agent.depth) * Self.indentStep
+            phaseDot.diameter = isChild ? 6.5 : 7.5
         }
 
         treeView.configure(
@@ -833,43 +838,28 @@ private final class SpeedAgentRowView: NSView {
             ancestorHasNextSibling: agent.ancestorHasNextSibling
         )
 
-        if lastSource != agent.source {
-            lastSource = agent.source
-            let img = SpeedAgentIcons.image(for: agent.source, size: targetIconSize)
-            iconView.image = img
-            iconView.contentTintColor = img.isTemplate ? .labelColor : nil
-        }
-
         switch agent.phase {
         case .generating:
             phaseDot.color = .systemGreen
         case .tools:
             phaseDot.color = .systemOrange
         case .idle:
-            phaseDot.color = nil
+            phaseDot.color = .tertiaryLabelColor
         }
 
-        let sourceWeight: NSFont.Weight = agent.phase == .generating ? .medium : .regular
-        let titleText: String
-        if isChild {
-            titleText = agent.subagentName ?? strings.subagentFallback
-        } else if agent.isSubagent {
-            let sub = agent.subagentName ?? strings.subagentFallback
-            titleText = "↳ \(agent.sourceLabel) · \(sub)"
-        } else {
-            titleText = agent.sourceLabel
-        }
-
+        let title = SpeedMenuFormatting.agentRowTitle(for: agent, strings: strings)
+        let primaryWeight: NSFont.Weight = agent.phase == .generating ? .medium : .regular
+        let primaryColor: NSColor = title.isUnknownModel ? .secondaryLabelColor : .labelColor
         let nameText = NSMutableAttributedString(
-            string: titleText,
+            string: title.primary,
             attributes: [
-                .font: NSFont.systemFont(ofSize: isChild ? 12 : 12.5, weight: sourceWeight),
-                .foregroundColor: NSColor.labelColor,
+                .font: NSFont.systemFont(ofSize: isChild ? 12 : 12.5, weight: primaryWeight),
+                .foregroundColor: primaryColor,
             ]
         )
-        if let model = agent.model {
+        if let hostSuffix = title.hostSuffix {
             nameText.append(NSAttributedString(
-                string: " · \(Self.shortModel(model))",
+                string: hostSuffix,
                 attributes: [
                     .font: NSFont.systemFont(ofSize: 12, weight: .regular),
                     .foregroundColor: NSColor.secondaryLabelColor,
@@ -935,11 +925,6 @@ private final class SpeedAgentRowView: NSView {
                 .foregroundColor: color,
             ]
         )
-    }
-
-    private static func shortModel(_ raw: String) -> String {
-        if raw.count <= 24 { return raw }
-        return String(raw.prefix(23)) + "…"
     }
 }
 

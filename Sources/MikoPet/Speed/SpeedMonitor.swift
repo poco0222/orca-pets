@@ -125,10 +125,15 @@ public final class SpeedMonitor: @unchecked Sendable {
             let hostName = name
             collection.remoteStatuses[hostName] = .connecting
             let collector = SpeedRemoteSSHCollector(
-                config: host, queue: queue,
+                config: host, hostName: hostName, queue: queue,
                 onLines: { [weak self] lines in
                     guard let self, generation == activeGeneration else { return }
                     collection.consumeRemoteLines(host: hostName, lines: lines)
+                    publish()
+                },
+                onOrcaLinks: { [weak self] links in
+                    guard let self, generation == activeGeneration else { return }
+                    collection.consumeRemoteOrcaLinks(host: hostName, links: links)
                     publish()
                 },
                 onStatus: { [weak self] status in
@@ -296,6 +301,8 @@ private struct SpeedCollection {
     private var engine: SpeedEngine
     private var deduper = SpeedResponseDeduper()
     private var codexCatalog: CodexEffortCatalog = .empty
+    private var orcaReader: SpeedOrcaLineageReader
+    private var remoteOrcaLinks: [String: [SpeedOrcaRemoteLink]] = [:]
     private var codex: [String: (tailer: SpeedJSONLTailer, parser: CodexParser)] = [:]
     private var claude: [String: (tailer: SpeedJSONLTailer, parser: ClaudeParser)] = [:]
     private var antigravity: [String: AntigravityTracker] = [:]
@@ -307,11 +314,21 @@ private struct SpeedCollection {
     init(config: SpeedMonitorConfig, lastOpaqueId: Int = 0) {
         self.config = config
         self.engine = SpeedEngine(holdMs: config.clampedHoldMs)
+        self.orcaReader = SpeedOrcaLineageReader(orcaDataDir: config.resolvedOrcaDataDir())
         self.lastOpaqueId = lastOpaqueId
     }
 
     func snapshot(nowMs: Int64) -> SpeedSnapshot {
-        engine.snapshot(nowMs: nowMs, remoteStatuses: remoteStatuses, codexCatalog: codexCatalog)
+        let lineage = SpeedOrcaLineageMap.build(
+            host: orcaReader.currentLineage,
+            remoteLinksByHost: remoteOrcaLinks
+        )
+        return engine.snapshot(
+            nowMs: nowMs,
+            remoteStatuses: remoteStatuses,
+            codexCatalog: codexCatalog,
+            orcaLineage: lineage
+        )
     }
 
     mutating func loadCatalog() {
@@ -364,6 +381,7 @@ private struct SpeedCollection {
     }
 
     mutating func pollLocalTrackers() {
+        orcaReader.refreshIfNeeded()
         for path in codex.keys.sorted() {
             guard var entry = codex[path] else { continue }
             repeat {
@@ -410,6 +428,7 @@ private struct SpeedCollection {
     }
 
     mutating func consumeRemoteLines(host: String, lines: [(relPath: String, jsonData: Data)]) {
+        orcaReader.refreshIfNeeded()
         for item in lines {
             let remotePath = "\(host.utf8.count):\(host):\(item.relPath)"
             let id = opaqueId(prefix: "rc", path: remotePath)
@@ -420,8 +439,21 @@ private struct SpeedCollection {
         }
     }
 
+    mutating func consumeRemoteOrcaLinks(host: String, links: [SpeedOrcaRemoteLink]) {
+        orcaReader.refreshIfNeeded()
+        // Replace the host's lineage snapshot atomically so updated ownership overrides stale edges.
+        if links.isEmpty {
+            remoteOrcaLinks.removeValue(forKey: host)
+        } else {
+            remoteOrcaLinks[host] = Array(links.prefix(256))
+        }
+    }
+
     mutating func setRemoteStatus(host: String, status: SpeedRemoteHostStatus) {
         remoteStatuses[host] = status
+        if status != .connected {
+            remoteOrcaLinks.removeValue(forKey: host)
+        }
         for id in remoteClaude.keys where remoteClaude[id]?.state.host == host {
             remoteClaude[id]?.resetSessionState()
         }

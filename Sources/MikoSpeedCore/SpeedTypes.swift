@@ -539,6 +539,7 @@ public struct SpeedMonitorConfig: Codable, Equatable, Sendable {
     public var codexRoots: [String]?
     public var claudeRoots: [String]?
     public var antigravityRoots: [String]?
+    public var orcaDataDir: String?
     public var remoteHosts: [SpeedRemoteHostConfig]
 
     public init(
@@ -547,6 +548,7 @@ public struct SpeedMonitorConfig: Codable, Equatable, Sendable {
         codexRoots: [String]? = nil,
         claudeRoots: [String]? = nil,
         antigravityRoots: [String]? = nil,
+        orcaDataDir: String? = nil,
         remoteHosts: [SpeedRemoteHostConfig] = []
     ) {
         self.enabledSources = enabledSources
@@ -554,6 +556,7 @@ public struct SpeedMonitorConfig: Codable, Equatable, Sendable {
         self.codexRoots = codexRoots
         self.claudeRoots = claudeRoots
         self.antigravityRoots = antigravityRoots
+        self.orcaDataDir = orcaDataDir
         self.remoteHosts = remoteHosts
     }
 
@@ -571,7 +574,7 @@ public struct SpeedMonitorConfig: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabledSources, holdSeconds, codexRoots, claudeRoots, antigravityRoots, remoteHosts
+        case enabledSources, holdSeconds, codexRoots, claudeRoots, antigravityRoots, orcaDataDir, remoteHosts
     }
 
     public init(from decoder: Decoder) throws {
@@ -583,6 +586,7 @@ public struct SpeedMonitorConfig: Codable, Equatable, Sendable {
             codexRoots: try values.decodeIfPresent([String].self, forKey: .codexRoots),
             claudeRoots: try values.decodeIfPresent([String].self, forKey: .claudeRoots),
             antigravityRoots: try values.decodeIfPresent([String].self, forKey: .antigravityRoots),
+            orcaDataDir: try values.decodeIfPresent(String.self, forKey: .orcaDataDir),
             remoteHosts: try values.decodeIfPresent([SpeedRemoteHostConfig].self, forKey: .remoteHosts) ?? []
         )
     }
@@ -642,6 +646,12 @@ public struct SpeedMonitorConfig: Codable, Equatable, Sendable {
             "\(home)/.gemini/antigravity-cli/conversations",
             "\(home)/Library/Application Support/orca/agy-sessions",
         ]
+    }
+
+    public func resolvedOrcaDataDir() -> String {
+        if let custom = orcaDataDir { return Self.expandTilde(custom) }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return "\(home)/Library/Application Support/orca"
     }
 
     public static func expandTilde(_ path: String) -> String {

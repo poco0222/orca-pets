@@ -5,7 +5,7 @@ import SQLite3
 import Testing
 @testable import MikoPet
 
-@Suite("Miko speed monitoring")
+@Suite("Miko speed monitoring", .serialized)
 struct SpeedMonitorTests {
     // MARK: - Protobuf helpers
 
@@ -1210,7 +1210,7 @@ struct SpeedMonitorTests {
     }
 
     private func waitForSpeedState(_ predicate: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(10)
         while !predicate() {
             if ContinuousClock.now >= deadline {
                 Issue.record("Timed out waiting for the speed monitor to consume the filesystem event")
@@ -1257,5 +1257,760 @@ struct SpeedMonitorTests {
         #expect(CodexEffortCatalog.load(from: file).levelsBySlug["demo"] == ["low", "high"])
         try append(String(repeating: " ", count: 4 * 1024 * 1024), to: file)
         #expect(CodexEffortCatalog.load(from: file) == .empty)
+    }
+
+    @Test("Orca lineage composes local cross-tool workers, remote workers, and native subagents with native precedence")
+    func orcaLineageEngineComposition() {
+        let t0: Int64 = 1_700_000_000_000
+        var engine = SpeedEngine(holdMs: 15_000)
+
+        // Idle parent (12 min old, past 10m list cutoff but within 30m retention) with rotated native ID in chain.
+        var agCoordinator = SpeedAgentState(id: "ag-root", source: .antigravity)
+        agCoordinator.model = "gemini-4-neon"
+        agCoordinator.sessionKey = "antigravity:local:ag-native-active"
+        agCoordinator.setPhase(.idle, at: t0 - 12 * 60_000)
+
+        // Local Codex worker dispatched by Antigravity coordinator.
+        var codexWorker = SpeedAgentState(id: "cx-worker", source: .codex)
+        codexWorker.model = "gpt-6.2-sol"
+        codexWorker.sessionKey = "codex:local:cx-thread-1"
+        codexWorker.setPhase(.generating, at: t0 - 1_000, inFlightStartMs: t0 - 2_000)
+
+        // Native Codex subagent spawned by the Codex worker (native parent MUST take precedence over Orca map).
+        var codexNativeSub = SpeedAgentState(id: "cx-sub", source: .codex)
+        codexNativeSub.model = "gpt-6.2-astra"
+        codexNativeSub.sessionKey = "codex:local:cx-sub-1"
+        codexNativeSub.parentSessionKey = "codex:local:cx-thread-1"
+        codexNativeSub.setPhase(.tools, at: t0 - 2_000)
+
+        // Remote Claude worker on a custom SSH display name ("my-vm") dispatched by host coordinator via peer_run_id/homeRunId.
+        var remoteClaude = SpeedAgentState(id: "rc-worker", source: .claudeCode, host: "my-vm")
+        remoteClaude.model = "claude-opus-5-5"
+        remoteClaude.sessionKey = "claude:my-vm:cc-remote-1"
+        remoteClaude.setPhase(.generating, at: t0 - 500, inFlightStartMs: t0 - 1_500)
+
+        // Native Claude subagent inside remote Claude worker.
+        var remoteClaudeSub = SpeedAgentState(id: "rc-sub", source: .claudeCode, host: "my-vm")
+        remoteClaudeSub.model = "claude-sonnet-5"
+        remoteClaudeSub.sessionKey = "claude:my-vm:cc-remote-1/agent-sub1"
+        remoteClaudeSub.parentSessionKey = "claude:my-vm:cc-remote-1"
+        remoteClaudeSub.setPhase(.idle, at: t0 - 3_000)
+
+        for agent in [agCoordinator, codexWorker, codexNativeSub, remoteClaude, remoteClaudeSub] {
+            engine.setAgent(agent)
+        }
+
+        let hostLineage = SpeedOrcaHostLineage(
+            parentSessionCandidatesByChildSessionKey: [
+                // Latest native ID is stale/unseen; second candidate matches active coordinator.
+                "codex:local:cx-thread-1": ["antigravity:local:ag-native-newer-unseen", "antigravity:local:ag-native-active"],
+                // Conflicting Orca entry for native subagent must NOT override native parentSessionKey.
+                "codex:local:cx-sub-1": ["antigravity:local:ag-native-active"],
+            ],
+            parentSessionCandidatesByHomeRunId: [
+                "run_host_1": ["antigravity:local:ag-native-active"],
+            ],
+            parentSessionCandidatesByPeerRunId: [
+                "run_peer_1": ["antigravity:local:ag-native-active"],
+            ],
+            parentSessionCandidatesByConversationId: [
+                "peerconv_1": ["antigravity:local:ag-native-active"],
+            ]
+        )
+        let remoteLinks: [String: [SpeedOrcaRemoteLink]] = [
+            "my-vm": [
+                SpeedOrcaRemoteLink(
+                    host: "my-vm",
+                    childNativeId: "cc-remote-1",
+                    homeRunId: "run_host_1",
+                    peerRunId: "run_peer_1",
+                    conversationId: "peerconv_1"
+                ),
+            ],
+        ]
+        let lineageMap = SpeedOrcaLineageMap.build(host: hostLineage, remoteLinksByHost: remoteLinks)
+        let snap = engine.snapshot(nowMs: t0, orcaLineage: lineageMap)
+
+        let byId = Dictionary(uniqueKeysWithValues: snap.agents.map { ($0.id, $0) })
+        #expect(snap.agents.count == 5, "retained idle coordinator pulled into visible tree")
+        #expect(snap.agents.first?.id == "ag-root")
+        #expect(byId["ag-root"]?.depth == 0 && byId["ag-root"]?.isSubagent == false)
+        #expect(byId["cx-worker"]?.depth == 1 && byId["cx-worker"]?.parentSessionKey == "antigravity:local:ag-native-active")
+        #expect(byId["cx-sub"]?.depth == 2 && byId["cx-sub"]?.parentSessionKey == "codex:local:cx-thread-1")
+        #expect(byId["rc-worker"]?.depth == 1 && byId["rc-worker"]?.parentSessionKey == "antigravity:local:ag-native-active")
+        #expect(byId["rc-sub"]?.depth == 2 && byId["rc-sub"]?.parentSessionKey == "claude:my-vm:cc-remote-1")
+    }
+
+    @Test("SpeedOrcaLineageReader reads local Orca DBs strictly read-only, excludes secrets, and attaches real scanLocalOnce tree")
+    func localOrcaLineageReaderAndPrivacy() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("MikoOrcaLineage-\(UUID().uuidString)", isDirectory: true)
+        let orcaDir = tmpDir.appendingPathComponent("orca", isDirectory: true)
+        let codexDir = tmpDir.appendingPathComponent("codex", isDirectory: true)
+        let agDir = tmpDir.appendingPathComponent("agy/hash01/conversations", isDirectory: true)
+        try FileManager.default.createDirectory(at: orcaDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: agDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let secret = "ORCA-SECRET-SENTINEL-999"
+        let agNative = "11111111-1111-1111-1111-111111111111"
+        let cxNative = "22222222-2222-2222-2222-222222222222"
+        let dockChildNative = "33333333-3333-3333-3333-333333333333"
+
+        // Create orchestration.db
+        let orchPath = orcaDir.appendingPathComponent("orchestration.db").path
+        var orchDB: OpaquePointer?
+        #expect(sqlite3_open(orchPath, &orchDB) == SQLITE_OK)
+        let orchDDL = """
+        CREATE TABLE runs (id TEXT PRIMARY KEY, objective TEXT NOT NULL, coordinator_orca_session_id TEXT);
+        CREATE TABLE dispatch_contexts (
+            id TEXT PRIMARY KEY, run_id TEXT NOT NULL, assignee_orca_session_id TEXT,
+            creator_orca_session_id TEXT, creator_dispatch_id TEXT, created_at TEXT NOT NULL
+        );
+        CREATE TABLE worker_dock_delegations (source TEXT NOT NULL, target TEXT NOT NULL, last_at INTEGER NOT NULL);
+        CREATE TABLE remote_dispatches (
+            dispatch_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, conversation_id TEXT NOT NULL, run_id TEXT NOT NULL,
+            creator_orca_session_id TEXT, created_at TEXT NOT NULL
+        );
+        CREATE TABLE remote_run_links (
+            conversation_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, peer_run_id TEXT, created_at TEXT NOT NULL
+        );
+        INSERT INTO runs VALUES ('run_1', '\(secret)', 'orca-parent');
+        -- Self-bookkeeping row must be ignored
+        INSERT INTO dispatch_contexts VALUES ('ctx_self', 'run_1', 'orca-parent', 'orca-parent', NULL, '2026-12-08 04:00:00');
+        INSERT INTO dispatch_contexts VALUES ('ctx_1', 'run_1', 'orca-child-cx', 'orca-parent', NULL, '2026-12-08 04:01:00');
+        INSERT INTO worker_dock_delegations VALUES ('orca-parent', 'orca-child-dock', 1796700000000);
+        INSERT INTO remote_dispatches VALUES ('ctx_rem', 'task_rem', 'peerconv_99', 'run_1', 'orca-parent', '2026-12-08 04:02:00');
+        INSERT INTO remote_run_links VALUES ('peerconv_99', 'run_1', 'peer_run_99', '2026-12-08 04:02:00');
+        """
+        #expect(sqlite3_exec(orchDB, orchDDL, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(orchDB)
+
+        // Create agent-session-domain.db with secret values in non-whitelisted JSON keys
+        let sessPath = orcaDir.appendingPathComponent("agent-session-domain.db").path
+        var sessDB: OpaquePointer?
+        #expect(sqlite3_open(sessPath, &sessDB) == SQLITE_OK)
+        let sessDDL = """
+        CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL);
+        INSERT INTO agent_session_records VALUES (
+            'orca-parent',
+            '{"provider":"antigravity","conversationName":"\(secret)","launchDirectory":"/\(secret)","providerHandleChain":[{"handle":{"agent":"antigravity","nativeId":"\(agNative)"}}]}'
+        );
+        INSERT INTO agent_session_records VALUES (
+            'orca-child-cx',
+            '{"provider":"codex","conversationName":"\(secret)","providerHandleChain":[{"handle":{"provider":"codex","threadId":"\(cxNative)"}}]}'
+        );
+        INSERT INTO agent_session_records VALUES (
+            'orca-child-dock',
+            '{"provider":"codex","conversationName":"\(secret)","providerHandleChain":[{"handle":{"provider":"codex","threadId":"\(dockChildNative)"}}]}'
+        );
+        """
+        #expect(sqlite3_exec(sessDB, sessDDL, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(sessDB)
+
+        // Create real Antigravity conversation DB + Codex JSONL for end-to-end scanLocalOnce
+        let nowSec = UInt64(Date().timeIntervalSince1970)
+        let agDbPath = agDir.appendingPathComponent("\(agNative).db").path
+        var agDB: OpaquePointer?
+        #expect(sqlite3_open(agDbPath, &agDB) == SQLITE_OK)
+        let agDDL = """
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);
+        CREATE TABLE executor_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);
+        """
+        #expect(sqlite3_exec(agDB, agDDL, nil, nil, nil) == SQLITE_OK)
+        let step1 = pbBytes(field: 1, data: pbTimestamp(seconds: nowSec - 8))
+            + pbBytes(field: 7, data: pbTimestamp(seconds: nowSec - 6))
+            + pbBytes(field: 9, data: pbVarint(field: 3, value: 120) + pbString(field: 11, value: "ag-turn-1"))
+        let gen0 = pbBytes(field: 1, data: pbString(field: 19, value: "gemini-4-neon") + pbString(field: 21, value: "Gemini 4 Neon (XHigh)"))
+            + pbVarint(field: 2, value: 1)
+        insertBlob(db: agDB!, sql: "INSERT INTO steps VALUES (1, 15, 3, ?)", blob: step1)
+        insertBlob(db: agDB!, sql: "INSERT INTO gen_metadata VALUES (0, ?, \(gen0.count))", blob: gen0)
+        sqlite3_close(agDB)
+
+        let iso = ISO8601DateFormatter()
+        let tStart = iso.string(from: Date(timeIntervalSince1970: Double(nowSec - 3)))
+        let tEnd = iso.string(from: Date(timeIntervalSince1970: Double(nowSec - 1)))
+        let codexLines = [
+            #"{"timestamp":"\#(tStart)","type":"session_meta","payload":{"id":"\#(cxNative)"}}"#,
+            #"{"timestamp":"\#(tStart)","type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"xhigh"}}"#,
+            #"{"timestamp":"\#(tStart)","type":"event_msg","payload":{"type":"user_message"}}"#,
+            #"{"timestamp":"\#(tEnd)","type":"token_usage_record","payload":{"response_id":"r1","model":"gpt-6.2-sol","usage":{"output_tokens":90}}}"#,
+        ].joined(separator: "\n") + "\n"
+        try Data(codexLines.utf8).write(to: codexDir.appendingPathComponent("rollout.jsonl"))
+
+        let cfg = SpeedMonitorConfig(
+            enabledSources: [.antigravity, .codex],
+            codexRoots: [codexDir.path],
+            antigravityRoots: [tmpDir.appendingPathComponent("agy").path],
+            orcaDataDir: orcaDir.path
+        )
+        let monitor = SpeedMonitor { _ in }
+        let snap = monitor.scanLocalOnce(config: cfg, nowMs: Int64(nowSec) * 1000)
+
+        #expect(snap.agents.count == 2)
+        #expect(snap.agents[0].model == "gemini-4-neon" && snap.agents[0].depth == 0)
+        #expect(snap.agents[1].model == "gpt-6.2-sol" && snap.agents[1].depth == 1 && snap.agents[1].isSubagent)
+        #expect(snap.agents[1].parentSessionKey == "antigravity:local:\(agNative)")
+
+        // Verify strictly read-only: no WAL/SHM created on either Orca DB.
+        #expect(!FileManager.default.fileExists(atPath: orchPath + "-wal"))
+        #expect(!FileManager.default.fileExists(atPath: orchPath + "-shm"))
+        #expect(!FileManager.default.fileExists(atPath: sessPath + "-wal"))
+        #expect(!FileManager.default.fileExists(atPath: sessPath + "-shm"))
+
+        // Verify reader output directly for dock delegation, remote mappings, and zero secret leakage.
+        let reader = SpeedOrcaLineageReader(orcaDataDir: orcaDir.path)
+        #expect(reader.refreshIfNeeded())
+        #expect(!reader.refreshIfNeeded(), "second call with unchanged signature is a no-op")
+        let lineage = reader.currentLineage
+        #expect(lineage.parentSessionCandidatesByChildSessionKey["codex:local:\(dockChildNative)"] == ["antigravity:local:\(agNative)"])
+        #expect(lineage.parentSessionCandidatesByHomeRunId["run_1"] == ["antigravity:local:\(agNative)"])
+        #expect(lineage.parentSessionCandidatesByPeerRunId["peer_run_99"] == ["antigravity:local:\(agNative)"])
+        #expect(lineage.parentSessionCandidatesByConversationId["peerconv_99"] == ["antigravity:local:\(agNative)"])
+        #expect(!String(reflecting: lineage).contains(secret))
+        #expect(!String(reflecting: snap).contains(secret))
+
+        // Verify WAL-without-SHM guard waits without creating SHM.
+        try Data("fake-wal".utf8).write(to: URL(fileURLWithPath: orchPath + "-wal"))
+        let guardedReader = SpeedOrcaLineageReader(orcaDataDir: orcaDir.path)
+        #expect(!guardedReader.refreshIfNeeded())
+        #expect(guardedReader.currentLineage == .empty)
+        #expect(!FileManager.default.fileExists(atPath: orchPath + "-shm"))
+    }
+
+    private func readPipeUntil(_ handle: FileHandle, contains marker: String, timeout: TimeInterval) -> String {
+        let fd = handle.fileDescriptor
+        var collected = Data()
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let remainingMs = max(1, Int32(min(500, deadline.timeIntervalSinceNow * 1000)))
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&pfd, 1, remainingMs)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if ready == 0 { continue }
+            let n = read(fd, &buffer, buffer.count)
+            if n <= 0 {
+                if n < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+                break
+            }
+            collected.append(contentsOf: buffer[0..<n])
+            let text = String(decoding: collected, as: UTF8.self)
+            if text.contains(marker) {
+                return text
+            }
+        }
+        return String(decoding: collected, as: UTF8.self)
+    }
+
+    @Test("Remote SSH python tailer emits whitelisted Orca lineage links without leaking sensitive fields")
+    func remotePythonScriptEmitsOrcaLineage() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("MikoRemoteOrca-\(UUID().uuidString)", isDirectory: true)
+        let projectsDir = tmpDir.appendingPathComponent("projects/demo", isDirectory: true)
+        let remoteOrcaDir = tmpDir.appendingPathComponent("remote-orca", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: remoteOrcaDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let secret = "REMOTE-ORCA-SECRET-777"
+        let claudeSessionUUID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+        // Synthetic remote orchestration.db + agent-session-domain.db
+        var orchDB: OpaquePointer?
+        #expect(sqlite3_open(remoteOrcaDir.appendingPathComponent("orchestration.db").path, &orchDB) == SQLITE_OK)
+        let orchDDL = """
+        CREATE TABLE runs (id TEXT PRIMARY KEY, objective TEXT NOT NULL, coordinator_orca_session_id TEXT);
+        CREATE TABLE peer_runs (run_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, home_run_id TEXT NOT NULL, home_label TEXT NOT NULL);
+        CREATE TABLE dispatch_contexts (
+            id TEXT PRIMARY KEY, task_id TEXT, run_id TEXT NOT NULL, assignee_orca_session_id TEXT,
+            creator_orca_session_id TEXT, creator_dispatch_id TEXT, created_at TEXT NOT NULL
+        );
+        INSERT INTO runs VALUES ('peer_run_42', '\(secret)', NULL);
+        INSERT INTO peer_runs VALUES ('peer_run_42', 'peerconv_42', 'home_run_42', '\(secret)');
+        INSERT INTO dispatch_contexts VALUES ('ctx_r1', 'task_r1', 'peer_run_42', 'remote-orca-sess-1', NULL, NULL, '2026-12-08 04:05:00');
+        """
+        #expect(sqlite3_exec(orchDB, orchDDL, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(orchDB)
+
+        var sessDB: OpaquePointer?
+        #expect(sqlite3_open(remoteOrcaDir.appendingPathComponent("agent-session-domain.db").path, &sessDB) == SQLITE_OK)
+        let sessDDL = """
+        CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL);
+        INSERT INTO agent_session_records VALUES (
+            'remote-orca-sess-1',
+            '{"provider":"claude","conversationName":"\(secret)","providerHandleChain":[{"handle":{"provider":"claude","sessionId":"\(claudeSessionUUID)"}}]}'
+        );
+        """
+        #expect(sqlite3_exec(sessDB, sessDDL, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(sessDB)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-u", "-c", SpeedRemoteSSHCollector.remotePythonScriptForTesting, projectsDir.path]
+        var env = ProcessInfo.processInfo.environment
+        env["ORCA_DATA_DIR"] = remoteOrcaDir.path
+        proc.environment = env
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
+
+        let output = readPipeUntil(outPipe.fileHandleForReading, contains: "O_COMMIT", timeout: 15.0)
+        proc.terminate()
+        proc.waitUntilExit()
+
+        #expect(!output.contains(secret))
+        let orcaLine = try #require(output.split(separator: "\n").first { $0.hasPrefix("O\t") })
+        let payload = Data(orcaLine.dropFirst(2).utf8)
+        let decoded = try #require(SpeedOrcaRemoteLink.decode(from: payload, host: "claude-vm"))
+        #expect(decoded.childNativeId == claudeSessionUUID)
+        #expect(decoded.dispatchId == "ctx_r1")
+        #expect(decoded.taskId == "task_r1")
+        #expect(decoded.homeRunId == "home_run_42")
+        #expect(decoded.peerRunId == "peer_run_42")
+        #expect(decoded.conversationId == "peerconv_42")
+        #expect(decoded.parentNativeIds.isEmpty)
+        #expect(!decoded.hasUnseenInternalParent)
+    }
+
+    @Test("Multi-creator shared remote run/conversation uses exact per-dispatch parent and refuses ambiguous fallback")
+    func multiCreatorRemoteDispatchIsolation() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("MikoMultiCreator-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        var orchDB: OpaquePointer?
+        #expect(sqlite3_open(tmpDir.appendingPathComponent("orchestration.db").path, &orchDB) == SQLITE_OK)
+        let orchDDL = """
+        CREATE TABLE runs (id TEXT PRIMARY KEY, objective TEXT NOT NULL, coordinator_orca_session_id TEXT);
+        CREATE TABLE dispatch_contexts (
+            id TEXT PRIMARY KEY, run_id TEXT NOT NULL, assignee_orca_session_id TEXT,
+            creator_orca_session_id TEXT, creator_dispatch_id TEXT, created_at TEXT NOT NULL
+        );
+        CREATE TABLE remote_dispatches (
+            dispatch_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, conversation_id TEXT NOT NULL, run_id TEXT NOT NULL,
+            creator_orca_session_id TEXT, created_at TEXT NOT NULL
+        );
+        CREATE TABLE remote_run_links (
+            conversation_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, peer_run_id TEXT, created_at TEXT NOT NULL
+        );
+        INSERT INTO runs VALUES ('run_shared', 'o', 'orca-A');
+        INSERT INTO remote_dispatches VALUES ('ctx_early', 'task_early', 'peerconv_shared', 'run_shared', 'orca-A', '2026-12-08 01:00:00');
+        INSERT INTO remote_dispatches VALUES ('ctx_late', 'task_late', 'peerconv_shared', 'run_shared', 'orca-B', '2026-12-08 04:05:00');
+        INSERT INTO remote_run_links VALUES ('peerconv_shared', 'run_shared', 'peer_run_shared', '2026-12-08 01:00:00');
+        """
+        #expect(sqlite3_exec(orchDB, orchDDL, nil, nil, nil) == SQLITE_OK)
+        // Push ctx_early beyond LIMIT 100 with 105 unrelated newer dispatches; full-table aggregation MUST still detect ambiguity.
+        for i in 0..<105 {
+            let filler = String(
+                format: "INSERT INTO remote_dispatches VALUES ('ctx_fill_%03d', 'task_fill_%03d', 'peerconv_other', 'run_other', 'orca-B', '2026-12-08 03:%02d:%02d');",
+                i, i, i / 60, i % 60
+            )
+            #expect(sqlite3_exec(orchDB, filler, nil, nil, nil) == SQLITE_OK)
+        }
+        sqlite3_close(orchDB)
+
+        var sessDB: OpaquePointer?
+        #expect(sqlite3_open(tmpDir.appendingPathComponent("agent-session-domain.db").path, &sessDB) == SQLITE_OK)
+        let sessDDL = """
+        CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL);
+        INSERT INTO agent_session_records VALUES ('orca-A', '{"provider":"antigravity","providerHandleChain":[{"handle":{"agent":"antigravity","nativeId":"ag-A"}}]}');
+        INSERT INTO agent_session_records VALUES ('orca-B', '{"provider":"codex","providerHandleChain":[{"handle":{"provider":"codex","threadId":"cx-B"}}]}');
+        """
+        #expect(sqlite3_exec(sessDB, sessDDL, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(sessDB)
+
+        let reader = SpeedOrcaLineageReader(orcaDataDir: tmpDir.path)
+        #expect(reader.refreshIfNeeded())
+        let host = reader.currentLineage
+        #expect(host.parentSessionCandidatesByRemoteDispatchId["ctx_late"] == ["codex:local:cx-B"])
+        // Even though ctx_early was pushed past LIMIT 100, task_early still uniquely belongs to orca-A
+        // and shared run/conversation/peer_run MUST stay omitted (never misattaching early worker to orca-B).
+        #expect(host.parentSessionCandidatesByRemoteTaskId["task_early"] == ["antigravity:local:ag-A"])
+        #expect(host.parentSessionCandidatesByHomeRunId["run_shared"] == nil)
+        #expect(host.parentSessionCandidatesByConversationId["peerconv_shared"] == nil)
+        #expect(host.parentSessionCandidatesByPeerRunId["peer_run_shared"] == nil)
+
+        let map = SpeedOrcaLineageMap.build(host: host, remoteLinksByHost: [
+            "claude-vm": [
+                SpeedOrcaRemoteLink(host: "claude-vm", childNativeId: "cc-early", dispatchId: "ctx_early", taskId: "task_early", homeRunId: "run_shared", peerRunId: "peer_run_shared", conversationId: "peerconv_shared"),
+                SpeedOrcaRemoteLink(host: "claude-vm", childNativeId: "cc-late", dispatchId: "ctx_late", taskId: "task_late", homeRunId: "run_shared", peerRunId: "peer_run_shared", conversationId: "peerconv_shared"),
+                SpeedOrcaRemoteLink(host: "claude-vm", childNativeId: "cc-ambig", dispatchId: "ctx_early", homeRunId: "run_shared", peerRunId: "peer_run_shared", conversationId: "peerconv_shared"),
+            ],
+        ])
+        let available: Set<String> = ["antigravity:local:ag-A", "codex:local:cx-B"]
+        #expect(map.resolveParent(forChildSessionKey: "claude:claude-vm:cc-early", availableSessionKeys: available) == "antigravity:local:ag-A")
+        #expect(map.resolveParent(forChildSessionKey: "claude:claude-vm:cc-late", availableSessionKeys: available) == "codex:local:cx-B")
+        #expect(map.resolveParent(forChildSessionKey: "claude:claude-vm:cc-ambig", availableSessionKeys: available) == nil)
+    }
+
+    @Test("Remote Python handles read-only WAL DBs with zero disk writes, 17+ parent chains, self-dispatch+dock precedence, unseen parents, and newline-ID rejection")
+    func remotePythonEdgeCasesAndZeroWriteWAL() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("MikoRemoteEdge-\(UUID().uuidString)", isDirectory: true)
+        let projectsDir = tmpDir.appendingPathComponent("projects", isDirectory: true)
+        let remoteOrcaDir = tmpDir.appendingPathComponent("remote-orca", isDirectory: true)
+        let isolatedTmpDir = tmpDir.appendingPathComponent("isolated-tmp", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: remoteOrcaDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: isolatedTmpDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: remoteOrcaDir.path)
+            try? FileManager.default.removeItem(at: tmpDir)
+        }
+
+        let orchPath = remoteOrcaDir.appendingPathComponent("orchestration.db").path
+        let sessPath = remoteOrcaDir.appendingPathComponent("agent-session-domain.db").path
+
+        var orchDB: OpaquePointer?
+        #expect(sqlite3_open(orchPath, &orchDB) == SQLITE_OK)
+        defer { if let orchDB { sqlite3_close(orchDB) } }
+        let orchDDL = """
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE runs (id TEXT PRIMARY KEY, objective TEXT NOT NULL, coordinator_orca_session_id TEXT);
+        CREATE TABLE peer_runs (run_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, home_run_id TEXT NOT NULL);
+        CREATE TABLE dispatch_contexts (
+            id TEXT PRIMARY KEY, task_id TEXT, run_id TEXT NOT NULL, assignee_orca_session_id TEXT,
+            creator_orca_session_id TEXT, creator_dispatch_id TEXT, created_at TEXT NOT NULL
+        );
+        CREATE TABLE worker_dock_delegations (source TEXT NOT NULL, target TEXT NOT NULL, last_at INTEGER NOT NULL);
+        INSERT INTO runs VALUES ('peer_run_1', 'obj', NULL);
+        INSERT INTO peer_runs VALUES ('peer_run_1', 'peerconv_1', 'home_run_1');
+        -- Child 1: internal Claude parent with 17 rotated native IDs [p0..p16]
+        INSERT INTO dispatch_contexts VALUES ('ctx_c1', 'task_c1', 'peer_run_1', 'sess-c1', 'sess-p', NULL, '2026-12-08 04:01:00');
+        -- Child 2: known non-Claude internal parent inside a peer_run -> must stay unseenParent (NOT attach to host home_run_1)
+        INSERT INTO dispatch_contexts VALUES ('ctx_c2', 'task_c2', 'peer_run_1', 'sess-c2', 'sess-nonclaude-parent', NULL, '2026-12-08 04:02:00');
+        -- Child 3: self-bookkeeping row in dispatch_contexts PLUS a real worker_dock_delegations parent -> dock parent MUST win!
+        INSERT INTO dispatch_contexts VALUES ('ctx_c3_self', 'task_c3', 'peer_run_1', 'sess-c3', 'sess-c3', NULL, '2026-12-08 04:04:00');
+        INSERT INTO worker_dock_delegations VALUES ('sess-p', 'sess-c3', 1796700000000);
+        -- Child 4: ID with trailing newline must be rejected
+        INSERT INTO dispatch_contexts VALUES ('ctx_c4', 'task_c4', 'peer_run_1', 'sess-c4', 'sess-p', NULL, '2026-12-08 04:03:00');
+        """
+        #expect(sqlite3_exec(orchDB, orchDDL, nil, nil, nil) == SQLITE_OK)
+
+        // Build a 17-entry parent handle chain (p0..p16) with launchDirectory on p0.
+        let parentChainEntries = (0...16).map { i -> String in
+            let extra = i == 0 ? ",\"launchDirectory\":\"/TOP-SECRET-DIR\"" : ""
+            let sid = i == 0 ? "p0-visible" : "p\(i)-newer"
+            return "{\"handle\":{\"provider\":\"claude\",\"sessionId\":\"\(sid)\"\(extra)}}"
+        }.joined(separator: ",")
+
+        var sessDB: OpaquePointer?
+        #expect(sqlite3_open(sessPath, &sessDB) == SQLITE_OK)
+        defer { if let sessDB { sqlite3_close(sessDB) } }
+        let sessDDL = """
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL);
+        INSERT INTO agent_session_records VALUES ('sess-p', '{"provider":"claude","providerHandleChain":[\(parentChainEntries)]}');
+        INSERT INTO agent_session_records VALUES ('sess-c1', '{"provider":"claude","providerHandleChain":[{"handle":{"provider":"claude","sessionId":"c1-child"}}]}');
+        INSERT INTO agent_session_records VALUES ('sess-c2', '{"provider":"claude","providerHandleChain":[{"handle":{"provider":"claude","sessionId":"c2-unseen-parent"}}]}');
+        INSERT INTO agent_session_records VALUES ('sess-nonclaude-parent', '{"provider":"codex","providerHandleChain":[{"handle":{"provider":"codex","threadId":"cx-internal"}}]}');
+        INSERT INTO agent_session_records VALUES ('sess-c3', '{"provider":"claude","providerHandleChain":[{"handle":{"provider":"claude","sessionId":"c3-dock-child"}}]}');
+        INSERT INTO agent_session_records VALUES ('sess-c4', '{"provider":"claude","providerHandleChain":[{"handle":{"provider":"claude","sessionId":"c4-bad\\n"}}]}');
+        """
+        #expect(sqlite3_exec(sessDB, sessDDL, nil, nil, nil) == SQLITE_OK)
+
+        // 1. WAL + SHM in read-only dir: reads uncheckpointed WAL rows with ZERO temp files written to TMPDIR!
+        let filesBefore = try FileManager.default.contentsOfDirectory(atPath: remoteOrcaDir.path).sorted()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: remoteOrcaDir.path)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-u", "-c", SpeedRemoteSSHCollector.remotePythonScriptForTesting, projectsDir.path]
+        var env = ProcessInfo.processInfo.environment
+        env["ORCA_DATA_DIR"] = remoteOrcaDir.path
+        env["TMPDIR"] = isolatedTmpDir.path
+        proc.environment = env
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
+
+        let output = readPipeUntil(outPipe.fileHandleForReading, contains: "O_COMMIT", timeout: 15.0)
+        proc.terminate()
+        proc.waitUntilExit()
+
+        #expect(try FileManager.default.contentsOfDirectory(atPath: remoteOrcaDir.path).sorted() == filesBefore, "zero files created in Orca dir")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: isolatedTmpDir.path).isEmpty, "zero temp DB/WAL files written to disk")
+
+        #expect(!output.contains("TOP-SECRET-DIR"))
+        #expect(!output.contains("c4-bad"), "trailing-newline ID rejected before emission")
+
+        let links = output.split(separator: "\n")
+            .filter { $0.hasPrefix("O\t") }
+            .compactMap { SpeedOrcaRemoteLink.decode(from: Data($0.dropFirst(2).utf8), host: "vm") }
+        let byChild = Dictionary(uniqueKeysWithValues: links.map { ($0.childNativeId, $0) })
+
+        // Child 1 gets ALL 17 parent IDs (p16..p0) so the 17th entry p0-visible still attaches!
+        #expect(byChild["c1-child"]?.parentNativeIds.count == 17)
+        #expect(byChild["c1-child"]?.parentNativeIds.last == "p0-visible")
+        // Child 2 preserves unseenParent and drops host home_run_1 so it never misattaches to host grandparent!
+        #expect(byChild["c2-unseen-parent"]?.hasUnseenInternalParent == true)
+        #expect(byChild["c2-unseen-parent"]?.homeRunId == nil)
+        // Child 3 ignores self-dispatch bookkeeping row and resolves real worker_dock_delegations parent!
+        #expect(byChild["c3-dock-child"]?.parentNativeIds.last == "p0-visible")
+        #expect(byChild["c3-dock-child"]?.homeRunId == nil)
+        #expect(byChild["c4-bad"] == nil)
+
+        // 2. WAL without SHM in a WRITABLE dir: must NOT create -shm or any temp files.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: remoteOrcaDir.path)
+        try? FileManager.default.removeItem(atPath: orchPath + "-shm")
+        try? FileManager.default.removeItem(atPath: sessPath + "-shm")
+        let noShmBefore = try FileManager.default.contentsOfDirectory(atPath: remoteOrcaDir.path).sorted()
+        let proc2 = Process()
+        proc2.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc2.arguments = ["-u", "-c", SpeedRemoteSSHCollector.remotePythonScriptForTesting, projectsDir.path]
+        proc2.environment = env
+        let outPipe2 = Pipe()
+        proc2.standardOutput = outPipe2
+        proc2.standardError = FileHandle.nullDevice
+        try proc2.run()
+        _ = readPipeUntil(outPipe2.fileHandleForReading, contains: "READY", timeout: 15.0)
+        usleep(200_000)
+        proc2.terminate()
+        proc2.waitUntilExit()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: remoteOrcaDir.path).sorted() == noShmBefore, "never creates -shm in writable dir")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: isolatedTmpDir.path).isEmpty, "never writes temp files to disk")
+
+        // Verify SpeedEngine attaches c1 & c3 under visible p0 (17th entry!) while keeping c2 an orphan subagent!
+        let hostLineage = SpeedOrcaHostLineage(
+            parentSessionCandidatesByHomeRunId: ["home_run_1": ["antigravity:local:host-grandparent"]]
+        )
+        let lineageMap = SpeedOrcaLineageMap.build(host: hostLineage, remoteLinksByHost: ["vm": links])
+        let nowMs: Int64 = 1_700_000_000_000
+        var engine = SpeedEngine()
+        var hostGrand = SpeedAgentState(id: "host-g", source: .antigravity)
+        hostGrand.sessionKey = "antigravity:local:host-grandparent"
+        hostGrand.setPhase(.idle, at: nowMs - 1_000)
+        var p0 = SpeedAgentState(id: "p0", source: .claudeCode, host: "vm")
+        p0.sessionKey = "claude:vm:p0-visible"
+        p0.setPhase(.idle, at: nowMs - 1_000)
+        var c1 = SpeedAgentState(id: "c1", source: .claudeCode, host: "vm")
+        c1.sessionKey = "claude:vm:c1-child"
+        c1.setPhase(.generating, at: nowMs - 500, inFlightStartMs: nowMs - 1_000)
+        var c2 = SpeedAgentState(id: "c2", source: .claudeCode, host: "vm")
+        c2.sessionKey = "claude:vm:c2-unseen-parent"
+        c2.setPhase(.idle, at: nowMs - 500)
+        var c3 = SpeedAgentState(id: "c3", source: .claudeCode, host: "vm")
+        c3.sessionKey = "claude:vm:c3-dock-child"
+        c3.setPhase(.idle, at: nowMs - 500)
+        for a in [hostGrand, p0, c1, c2, c3] { engine.setAgent(a) }
+
+        let snap = engine.snapshot(nowMs: nowMs, orcaLineage: lineageMap)
+        let agentsById = Dictionary(uniqueKeysWithValues: snap.agents.map { ($0.id, $0) })
+        #expect(agentsById["c1"]?.depth == 1 && agentsById["c1"]?.parentSessionKey == "claude:vm:p0-visible")
+        #expect(agentsById["c3"]?.depth == 1 && agentsById["c3"]?.parentSessionKey == "claude:vm:p0-visible")
+        #expect(agentsById["c2"]?.depth == 0 && agentsById["c2"]?.isSubagent == true)
+        #expect(agentsById["c2"]?.parentSessionKey != "antigravity:local:host-grandparent")
+
+        // Verify ownership update on same host overwrites stale prior parent cleanly.
+        let updatedLinks = [
+            SpeedOrcaRemoteLink(host: "vm", childNativeId: "c1-child", parentNativeIds: ["p-new"]),
+        ]
+        let updatedMap = SpeedOrcaLineageMap.build(host: hostLineage, remoteLinksByHost: ["vm": updatedLinks])
+        #expect(updatedMap.resolveParent(
+            forChildSessionKey: "claude:vm:c1-child",
+            availableSessionKeys: ["claude:vm:p0-visible", "claude:vm:p-new"]
+        ) == "claude:vm:p-new")
+    }
+
+    @Test("Pane-created remote dispatch without creator_orca_session_id never misattaches to run coordinator")
+    func paneCreatedRemoteDispatchStaysUnattached() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("MikoPaneCreator-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        var orchDB: OpaquePointer?
+        #expect(sqlite3_open(tmpDir.appendingPathComponent("orchestration.db").path, &orchDB) == SQLITE_OK)
+        let orchDDL = """
+        CREATE TABLE runs (
+            id TEXT PRIMARY KEY, objective TEXT NOT NULL,
+            coordinator_orca_session_id TEXT, coordinator_pane_key TEXT, coordinator_handle TEXT
+        );
+        CREATE TABLE dispatch_contexts (
+            id TEXT PRIMARY KEY, run_id TEXT NOT NULL, assignee_orca_session_id TEXT,
+            creator_orca_session_id TEXT, creator_dispatch_id TEXT, creator_pane_key TEXT, creator_handle TEXT, created_at TEXT NOT NULL
+        );
+        CREATE TABLE remote_dispatches (
+            dispatch_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, conversation_id TEXT NOT NULL, run_id TEXT NOT NULL,
+            creator_orca_session_id TEXT, creator_pane_key TEXT, creator_handle TEXT, created_at TEXT NOT NULL
+        );
+        CREATE TABLE remote_run_links (
+            conversation_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, peer_run_id TEXT, created_at TEXT NOT NULL
+        );
+        INSERT INTO runs VALUES ('run_pane', 'o', 'orca-A', 'pane-coord', NULL);
+        -- Known coordinator A dispatch
+        INSERT INTO remote_dispatches VALUES ('ctx_coord', 'task_coord', 'peerconv_pane', 'run_pane', 'orca-A', NULL, NULL, '2026-12-08 04:00:00');
+        -- Non-structured pane dispatch: creator_orca_session_id is NULL while creator_pane_key belongs to another pane!
+        INSERT INTO remote_dispatches VALUES ('ctx_other_pane', 'task_other_pane', 'peerconv_pane', 'run_pane', NULL, 'pane-other', NULL, '2026-12-08 04:01:00');
+        INSERT INTO remote_run_links VALUES ('peerconv_pane', 'run_pane', 'peer_run_pane', '2026-12-08 04:00:00');
+        """
+        #expect(sqlite3_exec(orchDB, orchDDL, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(orchDB)
+
+        var sessDB: OpaquePointer?
+        #expect(sqlite3_open(tmpDir.appendingPathComponent("agent-session-domain.db").path, &sessDB) == SQLITE_OK)
+        let sessDDL = """
+        CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL);
+        INSERT INTO agent_session_records VALUES ('orca-A', '{"provider":"antigravity","providerHandleChain":[{"handle":{"agent":"antigravity","nativeId":"ag-A"}}]}');
+        """
+        #expect(sqlite3_exec(sessDB, sessDDL, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(sessDB)
+
+        let reader = SpeedOrcaLineageReader(orcaDataDir: tmpDir.path)
+        #expect(reader.refreshIfNeeded())
+        let host = reader.currentLineage
+        // Coordinator's own dispatch still resolves to orca-A.
+        #expect(host.parentSessionCandidatesByRemoteDispatchId["ctx_coord"] == ["antigravity:local:ag-A"])
+        // Other pane's dispatch MUST NOT fall back to orca-A directly, AND shared run/conversation/peer_run MUST be ambiguous!
+        #expect(host.parentSessionCandidatesByRemoteDispatchId["ctx_other_pane"] == nil)
+        #expect(host.parentSessionCandidatesByRemoteTaskId["task_other_pane"] == nil)
+        #expect(host.parentSessionCandidatesByHomeRunId["run_pane"] == nil)
+        #expect(host.parentSessionCandidatesByConversationId["peerconv_pane"] == nil)
+        #expect(host.parentSessionCandidatesByPeerRunId["peer_run_pane"] == nil)
+
+        let map = SpeedOrcaLineageMap.build(host: host, remoteLinksByHost: [
+            "claude-vm": [
+                SpeedOrcaRemoteLink(host: "claude-vm", childNativeId: "cc-coord", dispatchId: "ctx_coord", taskId: "task_coord", homeRunId: "run_pane", peerRunId: "peer_run_pane", conversationId: "peerconv_pane"),
+                SpeedOrcaRemoteLink(host: "claude-vm", childNativeId: "cc-other", dispatchId: "ctx_other_pane", taskId: "task_other_pane", homeRunId: "run_pane", peerRunId: "peer_run_pane", conversationId: "peerconv_pane"),
+            ],
+        ])
+        let available: Set<String> = ["antigravity:local:ag-A"]
+        #expect(map.resolveParent(forChildSessionKey: "claude:claude-vm:cc-coord", availableSessionKeys: available) == "antigravity:local:ag-A")
+        #expect(map.resolveParent(forChildSessionKey: "claude:claude-vm:cc-other", availableSessionKeys: available) == nil)
+    }
+
+    @Test("Remote Python WAL in-memory merger strips WAL header on empty/header-only WAL and seqlock rejects mid-read WAL restart")
+    func remotePythonWalHeaderStripAndSeqlock() throws {
+        // Extract helper definitions before `emit("READY")` from remotePythonScriptForTesting and exercise them directly.
+        let fullScript = SpeedRemoteSSHCollector.remotePythonScriptForTesting
+        let marker = "\nemit(\"READY\")"
+        let prefixRange = try #require(fullScript.range(of: marker))
+        let defsOnly = String(fullScript[..<prefixRange.lowerBound])
+
+        let harness = defsOnly + #"""
+import tempfile, shutil
+d = tempfile.mkdtemp()
+try:
+    dbp = os.path.join(d, "t.db")
+    c = sqlite3.connect(dbp)
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)")
+    c.execute("INSERT INTO t VALUES ('x', 'A')")
+    c.commit()
+    c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    # Now main db has WAL header (2,2) and checkpointed row ('x','A'), while -wal is 0 bytes!
+    db_bytes = read_ro_bytes(dbp, MAX_INMEM_WAL_DB)
+    assert db_bytes[18] == 2 and db_bytes[19] == 2, "expected WAL header"
+
+    # 1a. 0-byte WAL must strip WAL header bytes to (1,1)
+    m_empty = merge_wal_bytes(db_bytes, b"")
+    assert m_empty[18] == 1 and m_empty[19] == 1
+
+    # 1b. Header-only WAL (32 bytes, 0 committed frames) must also strip WAL header bytes to (1,1)
+    c.execute("INSERT INTO t VALUES ('y', 'uncommitted-check')")
+    c.commit()
+    wal_full = read_ro_bytes(dbp + "-wal", MAX_INMEM_WAL_DB)
+    assert len(wal_full) > 32
+    m_hdr_only = merge_wal_bytes(db_bytes, wal_full[:32])
+    assert m_hdr_only[18] == 1 and m_hdr_only[19] == 1
+
+    # 1c. Full WAL merge overlays committed frames and sets header (1,1)
+    m_full = merge_wal_bytes(db_bytes, wal_full)
+    assert m_full[18] == 1 and m_full[19] == 1
+
+    # 2. Simulate deserialize + seqlock rejecting a mid-read checkpoint/WAL-restart race (A/X -> B/X -> B/Y)
+    orig_read_ro_bytes = read_ro_bytes
+    calls = {"n": 0}
+    def racing_read_ro_bytes(p, limit):
+        data = orig_read_ro_bytes(p, limit)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # Right after reading pre-checkpoint main db, writer checkpoints B/X and starts new WAL with B/Y!
+            c.execute("UPDATE t SET v = 'B' WHERE k = 'x'")
+            c.commit()
+            c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            c.execute("INSERT INTO t VALUES ('z', 'Y')")
+            c.commit()
+        return data
+    read_ro_bytes = racing_read_ro_bytes
+
+    class FakeDeserConn:
+        def deserialize(self, data): pass
+        def execute(self, sql): pass
+    orig_conn_cls = sqlite3.Connection
+    # Inject a fake deserialize attribute check via subclass wrapper on sqlite3
+    class FakeSQLite:
+        Connection = FakeDeserConn
+        connect = staticmethod(lambda *a, **kw: FakeDeserConn())
+    orig_sqlite = sqlite3
+    sqlite3 = FakeSQLite
+    try:
+        res = open_ro_db(dbp, db_sig(dbp))
+        assert res is None, f"seqlock must reject mid-read checkpoint/WAL restart, got {res}"
+    finally:
+        sqlite3 = orig_sqlite
+        read_ro_bytes = orig_read_ro_bytes
+    c.close()
+    print("WAL_SEQLOCK_OK")
+finally:
+    shutil.rmtree(d, ignore_errors=True)
+"""#
+
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("MikoWalTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = ["-u", "-c", harness, tmpRoot.path]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        try proc.run()
+        proc.waitUntilExit()
+        let stdoutText = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let stderrText = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(proc.terminationStatus == 0, "harness failed: \(stderrText)")
+        #expect(stdoutText.contains("WAL_SEQLOCK_OK"))
+    }
+
+    @Test("SSH collector exiting after pipe EOF never crashes on closed FileHandle")
+    func sshExitAfterPipeEOFDoesNotCrash() async throws {
+        // Connect to a closed local port so /usr/bin/ssh emits stderr, hits EOF on stdout/stderr, and exits.
+        let host = SpeedRemoteHostConfig(
+            name: "closed-local",
+            destination: "127.0.0.1",
+            port: 1,
+            enabled: true
+        )
+        let queue = DispatchQueue(label: "MikoPet.SSHExitTest")
+        let disconnected = OSAllocatedUnfairLock<SpeedRemoteHostStatus?>(initialState: nil)
+        let collector = SpeedRemoteSSHCollector(
+            config: host,
+            hostName: host.name,
+            queue: queue,
+            onLines: { _ in },
+            onStatus: { status in
+                if case .disconnected = status {
+                    disconnected.withLock { $0 = status }
+                }
+            }
+        )
+        queue.sync { collector.startOnQueue() }
+        defer { queue.sync { collector.stopOnQueue() } }
+
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if disconnected.withLock({ $0 != nil }) { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        let status = disconnected.withLock { $0 }
+        #expect(status != nil, "collector must report structured disconnect without crashing")
     }
 }

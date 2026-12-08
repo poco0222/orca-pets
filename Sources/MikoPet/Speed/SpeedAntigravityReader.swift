@@ -5,9 +5,9 @@ import SQLite3
 /// Strictly read-only SQLite VFS wrapping the default macOS unix VFS.
 /// Physically forbids file creation, read-write opens, writes, truncates, deletes,
 /// and writable WAL `-shm` mappings even inside a writable directory.
-private final class ReadOnlySQLiteVFS: @unchecked Sendable {
+final class SpeedReadOnlySQLiteVFS: @unchecked Sendable {
     static let vfsName = "mikopet-speed-ro"
-    static let shared = ReadOnlySQLiteVFS()
+    static let shared = SpeedReadOnlySQLiteVFS()
 
     private let lock = NSLock()
     private var registered = false
@@ -40,7 +40,7 @@ private final class ReadOnlySQLiteVFS: @unchecked Sendable {
         vfsPtr.pointee.pAppData = UnsafeMutableRawPointer(base)
 
         vfsPtr.pointee.xOpen = { _, zName, pFile, flags, pOutFlags in
-            let vfs = ReadOnlySQLiteVFS.shared
+            let vfs = SpeedReadOnlySQLiteVFS.shared
             guard let parent = vfs.parentVFS,
                   let parentOpen = parent.pointee.xOpen else { return SQLITE_ERROR }
             let forbidden = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_EXCLUSIVE
@@ -76,7 +76,7 @@ private final class ReadOnlySQLiteVFS: @unchecked Sendable {
         if orig.pointee.iVersion >= 2, orig.pointee.xShmUnmap != nil {
             copy.pointee.xShmUnmap = { file, _ in
                 guard let wrapped = file?.pointee.pMethods,
-                      let unmap = ReadOnlySQLiteVFS.shared.originalMethods(for: wrapped)?.pointee.xShmUnmap else {
+                      let unmap = SpeedReadOnlySQLiteVFS.shared.originalMethods(for: wrapped)?.pointee.xShmUnmap else {
                     return SQLITE_READONLY
                 }
                 return unmap(file, 0)
@@ -87,7 +87,7 @@ private final class ReadOnlySQLiteVFS: @unchecked Sendable {
                 if isWrite != 0 { return SQLITE_READONLY }
                 guard let file = pFile,
                       let wrapped = file.pointee.pMethods,
-                      let origMethods = ReadOnlySQLiteVFS.shared.originalMethods(for: wrapped),
+                      let origMethods = SpeedReadOnlySQLiteVFS.shared.originalMethods(for: wrapped),
                       let origShmMap = origMethods.pointee.xShmMap else {
                     return SQLITE_READONLY
                 }
@@ -107,6 +107,60 @@ private final class ReadOnlySQLiteVFS: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return wrappedToOrig[wrapped]
+    }
+}
+
+struct SpeedSQLiteFileSignature: Equatable {
+    var inode: UInt64
+    var size: Int64
+    var mtimeNs: Int64
+    var walMtimeNs: Int64
+    var walSize: Int64
+    var hasWAL: Bool
+    var hasSHM: Bool
+}
+
+enum SpeedReadOnlySQLite {
+    static func fileSignature(_ path: String) -> SpeedSQLiteFileSignature? {
+        var st = stat()
+        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        let mtime = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
+        var walSt = stat()
+        var hasWAL = false
+        var walMtime: Int64 = 0
+        var walSize: Int64 = 0
+        if lstat(path + "-wal", &walSt) == 0 {
+            hasWAL = true
+            walMtime = Int64(walSt.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(walSt.st_mtimespec.tv_nsec)
+            walSize = Int64(walSt.st_size)
+        }
+        var shmSt = stat()
+        let hasSHM = lstat(path + "-shm", &shmSt) == 0
+        return SpeedSQLiteFileSignature(
+            inode: UInt64(st.st_ino),
+            size: Int64(st.st_size),
+            mtimeNs: mtime,
+            walMtimeNs: walMtime,
+            walSize: walSize,
+            hasWAL: hasWAL,
+            hasSHM: hasSHM
+        )
+    }
+
+    static func openReadOnly(path: String, hasWAL: Bool) -> OpaquePointer? {
+        SpeedReadOnlySQLiteVFS.ensureRegistered()
+        let escaped = URL(fileURLWithPath: path).path(percentEncoded: true)
+        // `readonly_shm=1` forces SQLite's unix VFS to open `-shm` with O_RDONLY|O_NOFOLLOW
+        // (never O_RDWR|O_CREAT), eliminating TOCTOU `-shm` creation or writable shm mapping.
+        let uri = hasWAL ? "file:\(escaped)?mode=ro&readonly_shm=1" : "file:\(escaped)?immutable=1"
+        var db: OpaquePointer?
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX
+        guard sqlite3_open_v2(uri, &db, flags, SpeedReadOnlySQLiteVFS.vfsName) == SQLITE_OK, let handle = db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        sqlite3_busy_timeout(handle, 50)
+        return handle
     }
 }
 
@@ -140,7 +194,7 @@ public final class AntigravityTracker {
     private var trajectoryChecked = false
     private var hasDirectParent = false
     private var openSteps: Set<Int64> = []
-    private var lastSignature: FileSignature?
+    private var lastSignature: SpeedSQLiteFileSignature?
 
     private var createdMs: Int64?
     private var latestStep: (idx: Int64, stepType: Int64, status: Int64, createdMs: Int64?, completedMs: Int64?)?
@@ -166,7 +220,7 @@ public final class AntigravityTracker {
     /// Reads new rows if the database or its WAL changed since the last read.
     /// Returns true if any state or responses changed.
     public func poll(deduper: inout SpeedResponseDeduper, emit: (SpeedResponseRecord) -> Void) -> Bool {
-        guard let sig = Self.fileSignature(path) else { return false }
+        guard let sig = SpeedReadOnlySQLite.fileSignature(path) else { return false }
         if let prev = lastSignature, prev == sig { return false }
 
         // If an active WAL exists without a `-shm` index, wait rather than risking `-shm` creation
@@ -175,7 +229,7 @@ public final class AntigravityTracker {
             return false
         }
 
-        guard let db = Self.openReadOnly(path: path, hasWAL: sig.hasWAL) else { return false }
+        guard let db = SpeedReadOnlySQLite.openReadOnly(path: path, hasWAL: sig.hasWAL) else { return false }
         defer { sqlite3_close(db) }
 
         if let prev = lastSignature, prev.inode != sig.inode {
@@ -705,32 +759,6 @@ public final class AntigravityTracker {
         var blobLength: Int
     }
 
-    private struct FileSignature: Equatable {
-        var inode: UInt64
-        var size: Int64
-        var mtimeNs: Int64
-        var walMtimeNs: Int64
-        var walSize: Int64
-        var hasWAL: Bool
-        var hasSHM: Bool
-    }
-
-    private static func openReadOnly(path: String, hasWAL: Bool) -> OpaquePointer? {
-        ReadOnlySQLiteVFS.ensureRegistered()
-        let escaped = URL(fileURLWithPath: path).path(percentEncoded: true)
-        // `readonly_shm=1` forces SQLite's unix VFS to open `-shm` with O_RDONLY|O_NOFOLLOW
-        // (never O_RDWR|O_CREAT), eliminating TOCTOU `-shm` creation or writable shm mapping.
-        let uri = hasWAL ? "file:\(escaped)?mode=ro&readonly_shm=1" : "file:\(escaped)?immutable=1"
-        var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX
-        guard sqlite3_open_v2(uri, &db, flags, ReadOnlySQLiteVFS.vfsName) == SQLITE_OK, let handle = db else {
-            if let db { sqlite3_close(db) }
-            return nil
-        }
-        sqlite3_busy_timeout(handle, 50)
-        return handle
-    }
-
     private static func querySingleBlob(_ db: OpaquePointer, sql: String) -> Data? {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
@@ -804,31 +832,5 @@ public final class AntigravityTracker {
         guard let ptr = sqlite3_column_blob(stmt, col) else { return Data() }
         let len = Int(sqlite3_column_bytes(stmt, col))
         return len > 0 ? Data(bytes: ptr, count: len) : Data()
-    }
-
-    private static func fileSignature(_ path: String) -> FileSignature? {
-        var st = stat()
-        guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
-        let mtime = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
-        var walSt = stat()
-        var hasWAL = false
-        var walMtime: Int64 = 0
-        var walSize: Int64 = 0
-        if lstat(path + "-wal", &walSt) == 0 {
-            hasWAL = true
-            walMtime = Int64(walSt.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(walSt.st_mtimespec.tv_nsec)
-            walSize = Int64(walSt.st_size)
-        }
-        var shmSt = stat()
-        let hasSHM = lstat(path + "-shm", &shmSt) == 0
-        return FileSignature(
-            inode: UInt64(st.st_ino),
-            size: Int64(st.st_size),
-            mtimeNs: mtime,
-            walMtimeNs: walMtime,
-            walSize: walSize,
-            hasWAL: hasWAL,
-            hasSHM: hasSHM
-        )
     }
 }
