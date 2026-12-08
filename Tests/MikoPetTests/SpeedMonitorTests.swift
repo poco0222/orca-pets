@@ -5,7 +5,7 @@ import SQLite3
 import Testing
 @testable import MikoPet
 
-@Suite("Miko speed monitoring")
+@Suite("Miko speed monitoring", .serialized)
 struct SpeedMonitorTests {
     // MARK: - Protobuf helpers
 
@@ -1210,7 +1210,7 @@ struct SpeedMonitorTests {
     }
 
     private func waitForSpeedState(_ predicate: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(10)
         while !predicate() {
             if ContinuousClock.now >= deadline {
                 Issue.record("Timed out waiting for the speed monitor to consume the filesystem event")
@@ -1480,6 +1480,34 @@ struct SpeedMonitorTests {
         #expect(!FileManager.default.fileExists(atPath: orchPath + "-shm"))
     }
 
+    private func readPipeUntil(_ handle: FileHandle, contains marker: String, timeout: TimeInterval) -> String {
+        let fd = handle.fileDescriptor
+        var collected = Data()
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let remainingMs = max(1, Int32(min(500, deadline.timeIntervalSinceNow * 1000)))
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&pfd, 1, remainingMs)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if ready == 0 { continue }
+            let n = read(fd, &buffer, buffer.count)
+            if n <= 0 {
+                if n < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+                break
+            }
+            collected.append(contentsOf: buffer[0..<n])
+            let text = String(decoding: collected, as: UTF8.self)
+            if text.contains(marker) {
+                return text
+            }
+        }
+        return String(decoding: collected, as: UTF8.self)
+    }
+
     @Test("Remote SSH python tailer emits whitelisted Orca lineage links without leaking sensitive fields")
     func remotePythonScriptEmitsOrcaLineage() throws {
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("MikoRemoteOrca-\(UUID().uuidString)", isDirectory: true)
@@ -1532,22 +1560,10 @@ struct SpeedMonitorTests {
         proc.standardError = FileHandle.nullDevice
         try proc.run()
 
-        var collected = Data()
-        let handle = outPipe.fileHandleForReading
-        let deadline = Date().addingTimeInterval(3.0)
-        while Date() < deadline {
-            let chunk = handle.availableData
-            if chunk.isEmpty { break }
-            collected.append(chunk)
-            let text = String(decoding: collected, as: UTF8.self)
-            if text.contains("\nO\t") || text.hasPrefix("O\t") {
-                break
-            }
-        }
+        let output = readPipeUntil(outPipe.fileHandleForReading, contains: "O_COMMIT", timeout: 15.0)
         proc.terminate()
         proc.waitUntilExit()
 
-        let output = String(decoding: collected, as: UTF8.self)
         #expect(!output.contains(secret))
         let orcaLine = try #require(output.split(separator: "\n").first { $0.hasPrefix("O\t") })
         let payload = Data(orcaLine.dropFirst(2).utf8)
@@ -1714,23 +1730,13 @@ struct SpeedMonitorTests {
         proc.standardError = FileHandle.nullDevice
         try proc.run()
 
-        var collected = Data()
-        let handle = outPipe.fileHandleForReading
-        let deadline = Date().addingTimeInterval(3.0)
-        while Date() < deadline {
-            let chunk = handle.availableData
-            if chunk.isEmpty { break }
-            collected.append(chunk)
-            let text = String(decoding: collected, as: UTF8.self)
-            if text.contains("O_COMMIT") { break }
-        }
+        let output = readPipeUntil(outPipe.fileHandleForReading, contains: "O_COMMIT", timeout: 15.0)
         proc.terminate()
         proc.waitUntilExit()
 
         #expect(try FileManager.default.contentsOfDirectory(atPath: remoteOrcaDir.path).sorted() == filesBefore, "zero files created in Orca dir")
         #expect(try FileManager.default.contentsOfDirectory(atPath: isolatedTmpDir.path).isEmpty, "zero temp DB/WAL files written to disk")
 
-        let output = String(decoding: collected, as: UTF8.self)
         #expect(!output.contains("TOP-SECRET-DIR"))
         #expect(!output.contains("c4-bad"), "trailing-newline ID rejected before emission")
 
@@ -1763,14 +1769,7 @@ struct SpeedMonitorTests {
         proc2.standardOutput = outPipe2
         proc2.standardError = FileHandle.nullDevice
         try proc2.run()
-        var readySeen = Data()
-        let deadline2 = Date().addingTimeInterval(2.0)
-        while Date() < deadline2 {
-            let chunk = outPipe2.fileHandleForReading.availableData
-            if chunk.isEmpty { break }
-            readySeen.append(chunk)
-            if String(decoding: readySeen, as: UTF8.self).contains("READY") { break }
-        }
+        _ = readPipeUntil(outPipe2.fileHandleForReading, contains: "READY", timeout: 15.0)
         usleep(200_000)
         proc2.terminate()
         proc2.waitUntilExit()
@@ -2006,7 +2005,7 @@ finally:
         queue.sync { collector.startOnQueue() }
         defer { queue.sync { collector.stopOnQueue() } }
 
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < deadline {
             if disconnected.withLock({ $0 != nil }) { break }
             try await Task.sleep(for: .milliseconds(30))
