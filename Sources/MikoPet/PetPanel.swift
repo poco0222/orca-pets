@@ -76,6 +76,7 @@ final class PetContentView: NSView {
     var screenMouseLocation: () -> CGPoint = { NSEvent.mouseLocation }
 
     private var trackingArea: NSTrackingArea?
+    private var headHoverSuppressedAt: CGPoint?
     private(set) var isTrackingLeftMouse = false
     private var didStartDragging = false
     private var dragStartScreenPoint: CGPoint = .zero
@@ -136,14 +137,23 @@ final class PetContentView: NSView {
         trackHead(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 
+    func suppressHeadHoverUntilPointerMoves() {
+        // AppKit can restore tracking at the same pointer position when a menu closes.
+        headHoverSuppressedAt = window.map { $0.convertPoint(toScreen: $0.mouseLocationOutsideOfEventStream) }
+    }
+
     private func trackHead(at point: CGPoint, pointerEvent: Bool = false) {
         guard !didStartDragging else { return }
+        if let heldPoint = headHoverSuppressedAt, pointerEvent, let window,
+           window.convertPoint(toScreen: convert(point, to: nil)) != heldPoint {
+            headHoverSuppressedAt = nil
+        }
         let zone = video?.zone(at: point)
         if let zone { onVideoZoneHover?(zone) }
         if zone != .head {
             onHoverExit?()
             if pointerEvent && !isTrackingLeftMouse { onPanelPointerEntered?() }
-        } else if !isTrackingLeftMouse {
+        } else if !isTrackingLeftMouse && headHoverSuppressedAt == nil {
             onHoverEnter?()
         }
     }

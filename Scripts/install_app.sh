@@ -12,7 +12,7 @@ Build, verify, and install MikoPet, then open the installed copy.
   --dest PATH              Install under PATH, or use an explicit .app path.
                            Defaults to INSTALL_DIR, then /Applications.
   --no-launch              Stop the installed copy only; leave it closed.
-  --allow-adhoc            Permit ad-hoc signing, which can reset L1/L2 grants.
+  --allow-adhoc            Permit ad-hoc signing, whose identity can change on rebuild.
   --allow-identity-change  Permit replacing a stable signing requirement.
   -h, --help               Show this help.
 
@@ -69,7 +69,7 @@ if [[ "$identity" != - ]]; then
     fi
 fi
 if [[ "$identity" == - && "$allow_adhoc" == false ]]; then
-    fail "A stable signing identity is required. Run 'bash Scripts/setup_local_signing.sh --create', or pass --allow-adhoc to accept possible L1/L2 permission resets."
+    fail "A stable signing identity is required. Run 'bash Scripts/setup_local_signing.sh --create', or pass --allow-adhoc to accept a rebuild-dependent signing identity."
 fi
 
 # Reject the build output before the build can replace a running target.
@@ -129,8 +129,7 @@ if [[ -e "$target" || -L "$target" ]]; then
         old_dr=$(designated_requirement "$target")
         if is_adhoc "$old_signature" "$old_dr"; then
             if ! is_adhoc "$signature" "$new_dr"; then
-                echo "Moving from ad-hoc to stable signing. Reauthorize L1/L2 once after opening MikoPet."
-                echo "If a grant is stuck, reset it once: tccutil reset Accessibility $bundle_id or tccutil reset ListenEvent $bundle_id"
+                echo "Moving from ad-hoc to a stable local signing identity."
             fi
         elif [[ "$old_dr" != "$new_dr" && "$allow_identity_change" == false ]]; then
             fail "Signing identity changed. Installed: $old_dr. New: $new_dr. Use --allow-identity-change to replace it."

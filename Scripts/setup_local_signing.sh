@@ -20,9 +20,8 @@ usage() {
 Usage: Scripts/setup_local_signing.sh [--help | --check | --create [--yes]]
 
 Opt-in helper to set up a persistent local self-signed Code Signing certificate
-("${CERT_NAME}") for ${BUNDLE_ID}. Using a stable local identity lets macOS
-privacy permissions (Accessibility / Input Monitoring in future milestones)
-survive rebuilds instead of resetting after each ad-hoc build.
+("${CERT_NAME}") for ${BUNDLE_ID}. A stable local identity lets you rebuild and
+install MikoPet with a consistent code signing identity.
 
 This script NEVER modifies your Keychain unless you explicitly pass --create
 and confirm the prompt (or also pass --yes).

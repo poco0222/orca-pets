@@ -14,7 +14,7 @@ struct SeededGenerator: Equatable, Sendable {
     }
 }
 
-public enum TimeOfDayPhase: String, CaseIterable, Equatable, Sendable {
+public enum TimeOfDayPhase: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
     case morning, daytime, evening, lateNight
 }
 

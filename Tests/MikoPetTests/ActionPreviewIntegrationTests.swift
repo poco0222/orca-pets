@@ -62,8 +62,7 @@ struct ActionPreviewIntegrationTests {
         #expect(!preview.isActive && preview.state == nil && preview.video.slotCount == 0 && !preview.video.isSwayActive)
         #expect(scene.view.video === main && main.activeCommand == command && active?.player != nil)
         #expect(scene.app.currentAnimation == snapshot.displayedState && scene.panel.frame == frame && scene.prefs.companionJournal == journal)
-        #expect(settings.model.snapshot.syncTitle == snapshot.syncTitle && settings.model.snapshot.keyboardStatus == snapshot.keyboardStatus
-                && settings.model.snapshot.axStatus == snapshot.axStatus)
+        #expect(settings.model.snapshot.syncTitle == snapshot.syncTitle)
         if scenario == "reunion" {
             try await waitForVideo { scene.app.currentAnimation == .waving && main.activeCommand?.reason == .clickWave }
             try await waitForVideo { scene.app.currentAnimation == .idle && main.activeCommand?.reason == .idle }
@@ -119,15 +118,13 @@ struct ActionPreviewIntegrationTests {
         #expect(preview.video.slotCount == 0 && !preview.isActive && preview.state == nil)
     }
 
-    @Test func previewKeepsLivePollingKeyboardTapAndAXObservation() async throws {
+    @Test func previewKeepsLiveOrcaPollingWithLegacyEnhancementsEnabled() async throws {
         final class Tracker: OrcaWindowTracker {
             var bundle = URL(fileURLWithPath: "/")
-            override func currentFrontmostApplicationPID() -> Int32? { 42 }
             override func currentOrcaProcessStatus() -> OrcaProcessStatus {
                 .init(isRunning: true, isFrontmost: true, isHidden: false, pid: 42, bundleURL: bundle)
             }
-            override func currentOrcaResolution(for process: OrcaProcessStatus, screens: [ScreenMetrics],
-                    preferredAXCGFrame: CGRect? = nil, preferredWindowID: UInt32? = nil) -> OrcaWindowResolution {
+            override func currentOrcaResolution(for process: OrcaProcessStatus, screens: [ScreenMetrics]) -> OrcaWindowResolution {
                 .init(snapshot: .init(isRunning: true, isFrontmost: true, isHidden: false,
                     frontmostWindowFrame: .init(x: 200, y: 200, width: 640, height: 480)), selectedWindow: nil)
             }
@@ -142,35 +139,36 @@ struct ActionPreviewIntegrationTests {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
         let fetcher = OrcaPollingTests.GatedFetcher(), clock = OrcaPollingTests.TimerClock()
         let poller = OrcaStatePoller(fetcher: fetcher, sleep: { try await clock.sleep($0) }, now: { 0 })
-        let keyboard = KeyboardDriverSpy(), ax = AXDriverSpy()
         let suite = UUID().uuidString, defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let prefs = PetPreferences(defaults: defaults)
         prefs.displayMode = .dockToOrca
-        prefs.isKeyboardSyncEnabled = true
-        prefs.isAccessibilityTrackingEnabled = true
-        prefs.recordVisiblePresence(at: Date())
+        defaults.set(true, forKey: "mikoPet.isKeyboardSyncEnabled")
+        defaults.set(true, forKey: "mikoPet.isAccessibilityTrackingEnabled")
+        let lastVisit = Date().addingTimeInterval(-36 * 3600)
+        prefs.recordVisiblePresence(at: lastVisit)
         let app = AppDelegate(preferences: prefs, orcaTracker: tracker, orcaPoller: poller,
-                              keyboardDriver: keyboard, accessibilityDriver: ax, monotonicNow: { 0 },
+                              monotonicNow: { 0 },
                               isSettingsWindowUnoccluded: { _ in true })
         _ = NSApplication.shared
-        app.setupEnhancements()
         app.setupOrcaPolling()
         let panel = VideoTestPanel(contentRect: NSRect(x: 0, y: 0, width: 128, height: 128))
         app.setupPetPanel(panel: panel)
         defer { app.applicationWillTerminate(.init(name: NSApplication.willTerminateNotification)); clock.fire() }
         let root = VideoTestDesktop.packRoot
         app.installVideo(root, manifest: try VideoPackManifest.load(in: root), persist: false, source: .devAssets)
-        try await waitForVideo { fetcher.requests == 1 && keyboard.onTap != nil && ax.invalidate != nil }
+        try await waitForVideo { fetcher.requests == 1 }
         func snapshot(_ rows: String) throws -> OrcaWorktreePSSnapshot {
             try OrcaWorktreePSParser.decode(Data(("{\"ok\":true,\"result\":{\"worktrees\":" + rows + "}}").utf8))
         }
-        fetcher.finish(.success(try snapshot("[]")))
+        #expect(prefs.lastVisibleTimestamp == lastVisit.timeIntervalSince1970)
+        fetcher.finish(.success(try snapshot(#"[{"worktreeId":"sample","sidebarStatus":"working"}]"#)))
         try await waitForVideo { !clock.intervals.isEmpty }
+        #expect(app.currentAnimation == .running && prefs.lastVisibleTimestamp == lastVisit.timeIntervalSince1970)
         let settings = try #require(app.settingsController(on: nil))
         let entries = try #require(settings.model.snapshot.catalog?.items)
         let work = try #require(entries.first { $0.slot == .working })
-        let keyCalls = keyboard.calls, axCalls = ax.calls, intervals = clock.intervals
+        let intervals = clock.intervals
         settings.model.send(.preview(work))
         let preview = settings.preview
         preview.restart()
@@ -178,17 +176,24 @@ struct ActionPreviewIntegrationTests {
         for appearance in [AppAppearance.light, .dark, .system] {
             settings.model.send(.appearance(appearance))
         }
-        #expect(keyboard.calls == keyCalls && ax.calls == axCalls && fetcher.requests == 1 && clock.intervals == intervals)
-        keyboard.onTap?()
+        #expect(fetcher.requests == 1 && clock.intervals == intervals)
         #expect(app.currentAnimation == .running)
+        #expect(defaults.bool(forKey: "mikoPet.isKeyboardSyncEnabled"))
+        #expect(defaults.bool(forKey: "mikoPet.isAccessibilityTrackingEnabled"))
         clock.fire()
         try await waitForVideo { fetcher.requests == 2 }
         fetcher.finish(.success(try snapshot(#"[{"worktreeId":"sample","unread":true,"sidebarStatus":"done"}]"#)))
         try await waitForVideo { settings.model.snapshot.baseState == .review }
-        let beforeClose = (keyboard.calls, ax.calls, clock.intervals)
+        #expect(prefs.lastVisibleTimestamp == lastVisit.timeIntervalSince1970)
+        let beforeClose = clock.intervals
         settings.selectPage(.general)
-        #expect(keyboard.calls == beforeClose.0 && ax.calls == beforeClose.1 && clock.intervals == beforeClose.2)
+        #expect(clock.intervals == beforeClose)
         #expect(preview.video.slotCount == 0 && fetcher.requests == 2)
+        clock.fire()
+        try await waitForVideo { fetcher.requests == 3 }
+        fetcher.finish(.success(try snapshot("[]")))
+        try await waitForVideo { app.currentAnimation == .stretching }
+        #expect(prefs.lastVisibleTimestamp != lastVisit.timeIntervalSince1970)
     }
 
     @Test func everyPreviewModeDrivesNativePlayersWhileDockIsHidden() async throws {

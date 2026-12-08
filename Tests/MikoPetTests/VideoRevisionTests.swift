@@ -559,7 +559,6 @@ extension VideoRevisionTests {
         try await eventually("Loop boundary committed the prepared player") { prepared.opacity == 1 }
         #expect(old.superlayer == nil && prepared.animation(forKey: "transition") == nil)
         #expect(view.activeCommand?.crossfadeMs == 0 && bubble.string as? String == initial)
-        #expect(scene.app.videoDebounceTimer == nil)
         try await eventually("Bubble disappears while loops continue") { bubble.animation(forKey: "speech") == nil }
         #expect(bubble.opacity == 0 && view.isPlaybackActive)
     }
@@ -609,34 +608,36 @@ extension VideoRevisionTests {
         #expect(canvas.animationKeys() == nil && bubble.animationKeys() == nil && !view.isPlaybackActive)
     }
 
-    @Test func appCancelsPendingTypingExitOnTapDragAndHide() async throws {
-        let root = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let manifest = try await pack(in: root)
-        let scene = try VideoTestDesktop()
-        defer { scene.close() }
-        scene.app.installVideo(root, manifest: manifest, persist: false)
-        let view = try #require(scene.view.video)
-        for event in ["tap","drag","hide"] {
-            scene.app.handleKeyboardTap()
-            try await eventually("Typing plays the working loop") { view.activeCommand?.reason == .working }
-            scene.clock.now += 2
-            try await eventually("A single typing exit timer is pending") { scene.app.videoDebounceTimer != nil }
-            let timer = try #require(scene.app.videoDebounceTimer)
-            switch event {
-            case "tap": scene.app.handleKeyboardTap()
-            case "drag":
-                scene.view.onDragBegan?(8, .init(x: 0.5,y: 0.5), scene.panel.frame.midX)
-                #expect(scene.app.videoDebounceTimer == nil && !timer.isValid)
-                scene.app.handleDragEnded(finalOrigin: scene.panel.frame.origin, precomputedDockResolution: (.notRunning, scene.screens, .notRunning))
-            default: scene.app.performSettingsCommand(.showMiko(false))
-            }
-            #expect(!timer.isValid && scene.app.videoDebounceTimer == nil)
-        }
-    }
 }
 
 extension VideoRevisionTests {
+    @Test func missingDirectedTeaFallsBackToThePrefetchedIdleInsteadOfAnotherVignette() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await MikoVideoFixture.writeShortPack(at: root, frames: 18)
+        var manifest = try VideoPackManifest.load(in: root)
+        manifest.slots.oneShots["idleVignette"] = ["clips/sneak-snack.mov"]
+        manifest.drinkingFirstSipSeconds = nil
+        let scene = try VideoTestDesktop()
+        defer { scene.close() }
+        scene.app.installVideo(root, manifest: manifest, persist: false)
+        let video = try #require(scene.view.video)
+        func send(_ rows: String) throws {
+            let snapshot = try OrcaWorktreePSParser.decode(Data(("{\"ok\":true,\"result\":{\"worktrees\":" + rows + "}}").utf8))
+            scene.app.handlePollEvent(.snapshot(snapshot))
+        }
+        try send(#"[{"worktreeId":"a","sidebarStatus":"working"},{"worktreeId":"b","sidebarStatus":"working"},{"worktreeId":"c","sidebarStatus":"working"}]"#)
+        scene.clock.now = 12
+        try send("[]")
+        try await eventually("Director starts post-work stretch") {
+            scene.app.currentAnimation == .stretching && video.activeCommand?.clipPath == "clips/idle-ear-play.mov"
+        }
+        let forecast = try #require(video.successor?())
+        #expect(forecast.reason == .idle && forecast.shouldLoop)
+        try await eventually("Missing tea commits the same idle successor as prefetch") { video.activeCommand == forecast }
+        #expect(scene.prefs.companionJournal.drinksShared == 0 && scene.prefs.companionJournal.ritualsCompleted == 0)
+    }
+
     @Test func clickingDuringSleepIntroFinishesExactlyOneWakeClip() async throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

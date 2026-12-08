@@ -135,7 +135,6 @@ public struct AppStrings: Equatable, Sendable {
     public var dockToOrcaAutoHide: String { pick(zh: "仅 Orca 前台吸附（自动隐藏）", en: "Dock to Orca (Auto-Hide)") }
     public var resetPosition: String { pick(zh: "重置位置", en: "Reset Position") }
 
-    public var optionalFeaturesMenuTitle: String { pick(zh: "可选增强", en: "Optional Features") }
     public var sizeMenuTitle: String { pick(zh: "尺寸", en: "Size") }
     public var languageMenuTitle: String { pick(zh: "语言", en: "Language") }
     public var previewStateMenuTitle: String { pick(zh: "状态预览", en: "Preview State") }
@@ -189,82 +188,85 @@ public struct AppStrings: Equatable, Sendable {
             pick(zh: "见证完成稿 \(journal.completionsWitnessed) 次", en: "Completions witnessed: \(journal.completionsWitnessed)"),
             pick(zh: "见证翻盘 \(journal.comebacksWitnessed) 次", en: "Comebacks witnessed: \(journal.comebacksWitnessed)"),
             pick(zh: "一起喝茶 \(journal.drinksShared) 次", en: "Drinks shared: \(journal.drinksShared)"),
-            pick(zh: "一起休息 \(journal.breaksTaken) 次", en: "Breaks taken: \(journal.breaksTaken)")
+            pick(zh: "一起休息 \(journal.breaksTaken) 次", en: "Breaks taken: \(journal.breaksTaken)"),
+            pick(zh: "时段共度 \(journal.ritualsCompleted) 次", en: "Time rituals shared: \(journal.ritualsCompleted)")
         ]
     }
 
     public var clearGreetingHistory: String { pick(zh: "清空重逢记录", en: "Clear Greeting History") }
-    public var keyboardRhythmSync: String { pick(zh: "键盘敲击节奏同步", en: "Keyboard Rhythm Sync") }
-    public var enhancedOrcaTracking: String { pick(zh: "辅助功能窗口增强 (AX)", en: "Enhanced Orca Tracking (AX)") }
-
-    public func statusLine(_ value: String) -> String {
-        pick(zh: "  状态：\(value)", en: "  Status: \(value)")
+    public func ritualTitle(_ ritual: DailyRitualKind, completed: Bool = false) -> String {
+        let title = switch ritual {
+        case .morningGreeting: pick(zh: "道早安", en: "Say Good Morning")
+        case .afternoonTea: pick(zh: "一起喝茶", en: "Share Tea")
+        case .nightWatchCheer: pick(zh: "深夜打气", en: "Night Watch Cheer")
+        }
+        return completed ? pick(zh: "\(title)（今日已完成）", en: "\(title) (Done Today)") : title
     }
 
-    public func keyboardStatusTitle(_ status: KeyboardSyncStatus) -> String {
-        switch status {
-        case .off:
-            return pick(zh: "已关闭", en: "Off")
-        case .active:
-            return pick(zh: "已启用（仅 Orca 前台）", en: "Active (Orca Frontmost)")
-        case .standby:
-            return pick(zh: "待命（仅 Orca 前台）", en: "Standby (Orca Frontmost)")
-        case .pausedSecureInput:
-            return pick(zh: "安全输入中已暂停", en: "Secure Input")
-        case .permissionNeeded:
-            return pick(zh: "需要授权", en: "Permission Needed")
-        case .unavailable:
-            return pick(zh: "暂不可用", en: "Unavailable")
+    public func ritualSpotlightTitle(_ ritual: DailyRitualKind) -> String {
+        switch ritual {
+        case .morningGreeting: pick(zh: "和 Miko 道早安", en: "Say Good Morning to Miko")
+        case .afternoonTea: pick(zh: "和 Miko 一起喝茶", en: "Share Tea with Miko")
+        case .nightWatchCheer: pick(zh: "给熬夜的 Miko 打气", en: "Cheer On Night-Watch Miko")
         }
     }
 
-    public func accessibilityStatusTitle(_ status: AccessibilityTrackingStatus) -> String {
-        switch status {
-        case .off:
-            return pick(zh: "已关闭", en: "Off")
-        case .active:
-            return pick(zh: "已启用", en: "Active")
-        case .onlyInDockMode:
-            return pick(zh: "仅在吸附 Orca 模式生效", en: "Only in Dock to Orca")
-        case .standby:
-            return pick(zh: "待命（仅 Orca 前台）", en: "Standby (Orca Frontmost)")
-        case .fallbackL0:
-            return pick(zh: "已启用（已回退 L0 选窗）", en: "Active (Fallback to L0)")
-        case .permissionNeeded:
-            return pick(zh: "需要授权", en: "Permission Needed")
+    public func timePhaseTitle(_ phase: TimeOfDayPhase) -> String {
+        switch phase {
+        case .morning: pick(zh: "清晨", en: "Morning")
+        case .daytime: pick(zh: "白昼", en: "Daytime")
+        case .evening: pick(zh: "傍晚", en: "Evening")
+        case .lateNight: pick(zh: "深夜", en: "Late Night")
         }
     }
 
-    public var requestInputMonitoringAccess: String {
-        pick(zh: "请求“输入监控”权限…", en: "Request Input Monitoring Access…")
+    public func timePhaseShortTitle(_ phase: TimeOfDayPhase) -> String {
+        switch phase {
+        case .morning: pick(zh: "早", en: "Morn")
+        case .daytime: pick(zh: "日", en: "Day")
+        case .evening: pick(zh: "晚", en: "Eve")
+        case .lateNight: pick(zh: "夜", en: "Night")
+        }
     }
 
-    public var openInputMonitoringSettings: String {
-        pick(zh: "打开“输入监控”系统设置…", en: "Open Input Monitoring Settings…")
+    public func rankTitle(_ rank: CompanionRank) -> String {
+        switch rank {
+        case .sparkApprentice: pick(zh: "Lv.1 见习星火官", en: "Lv.1 Spark Apprentice")
+        case .deskPartner: pick(zh: "Lv.2 桌角常驻搭档", en: "Lv.2 Desk Companion")
+        case .dawnDuskCompanion: pick(zh: "Lv.3 晨昏同行者", en: "Lv.3 Dawn-Dusk Companion")
+        case .sparkRanger: pick(zh: "Lv.4 星火巡林官", en: "Lv.4 Spark Ranger")
+        }
     }
 
-    public var retryKeyboardRhythmSync: String {
-        pick(zh: "重试键盘敲击节奏同步", en: "Retry Keyboard Rhythm Sync")
+    public func sparkPointsValue(_ points: Int) -> String {
+        pick(zh: "累计 \(points) 星火", en: "\(points) Spark")
     }
 
-    public var inputMonitoringReopenHint: String {
-        pick(zh: "若已勾选仍未生效，请退出并重新打开 MikoPet。", en: "If it still doesn’t work, quit and reopen MikoPet.")
+    public func nextRankProgress(_ pointsRemaining: Int, nextRank: CompanionRank) -> String {
+        pick(zh: "距 \(rankTitle(nextRank)) 还差 \(pointsRemaining) 星火",
+             en: "\(pointsRemaining) Spark to \(rankTitle(nextRank))")
     }
 
-    public var inputMonitoringSettingsPathHint: String {
-        pick(zh: "系统设置 → 隐私与安全性 → 输入监控", en: "System Settings → Privacy & Security → Input Monitoring")
+    public func milestoneTitle(_ milestone: CompanionMilestone) -> String {
+        switch milestone {
+        case .firstSpark: pick(zh: "初点星火", en: "First Spark")
+        case .weekTogether: pick(zh: "七日同行", en: "Week Together")
+        case .gentlePats: pick(zh: "耳尖温柔", en: "Gentle Pats")
+        case .comebackWitness: pick(zh: "翻盘同庆", en: "Comeback Witness")
+        case .healthyBreaks: pick(zh: "起身接水官", en: "Water & Stretch")
+        case .teaAndTime: pick(zh: "朝暮茶约", en: "Tea & Time")
+        }
     }
 
-    public var requestAccessibilityAccess: String {
-        pick(zh: "请求“辅助功能”权限…", en: "Request Accessibility Access…")
-    }
-
-    public var openAccessibilitySettings: String {
-        pick(zh: "打开“辅助功能”系统设置…", en: "Open Accessibility Settings…")
-    }
-
-    public var accessibilitySettingsPathHint: String {
-        pick(zh: "系统设置 → 隐私与安全性 → 辅助功能", en: "System Settings → Privacy & Security → Accessibility")
+    public func milestoneDescription(_ milestone: CompanionMilestone) -> String {
+        switch milestone {
+        case .firstSpark: pick(zh: "和 Miko 一起度过第 1 天", en: "Spend 1 day together")
+        case .weekTogether: pick(zh: "累计相伴达到 7 天", en: "Reach 7 days together")
+        case .gentlePats: pick(zh: "累计被摸头 20 次", en: "Receive 20 gentle head pats")
+        case .comebackWitness: pick(zh: "见证 3 次连败后翻盘", en: "Witness 3 comebacks")
+        case .healthyBreaks: pick(zh: "一起起身休息 5 次", en: "Take 5 breaks together")
+        case .teaAndTime: pick(zh: "完成 3 次时段轻互动", en: "Complete 3 time rituals")
+        }
     }
 
     // MARK: - Break Reminders
@@ -325,17 +327,20 @@ public struct AppStrings: Equatable, Sendable {
 
 public enum SettingsText: CaseIterable, Sendable {
     case videoPack, speed, original, lively, brisk, bubbles, choosePack, importClip, restorePack, builtin, external, sessionPack, noPack, replay, demoEnd, intro, looping, outro, single, finished, fallback, importInProgress
-    case windowTitle, openSettings, closeWindow, general, orca, reminders, tokenSpeed, privacy, animations, hidden
+    case windowTitle, openSettings, closeWindow, general, orca, reminders, tokenSpeed, companion, animations, hidden
     case appearance, mode, position, interface, appearanceMode, language, modeHelp
-    case companionDays, headPats, completionsWitnessed, comebacksWitnessed, drinksShared, breaksTaken, journalPrivacy
+    case companionDays, headPats, completionsWitnessed, comebacksWitnessed, drinksShared, breaksTaken, ritualsCompleted, journalPrivacy
+    case todayDigest, currentTimePhase, todayRitualLabel, ritualCompletedToday, ritualMenuHint
+    case middayQuietWindow, middayQuietHint, todayRitualsCompletedLabel
+    case todayHeadPats, todayCompletions, todayBreaks, todayActivityEmpty, todayActivityJournalPaused
+    case sparkGrowthHeader, maxRankEarned, milestonesTitle, milestoneUnlocked, sparkGrowthFooter
     case breakScheduleHeader, breakEnableToggle, breakIntervalPresets, breakIntervalStepper, breakSnoozeStepper
     case breakSoundToggle, breakBehaviorHeader, breakHiddenBehavior, breakOrcaBreakpointToggle, breakOrcaBreakpointHelp
     case breakEmptyRoomToggle, breakEmptyRoomPrivacyHelp, breakPreviewButton, breakPreviewHelp
     case breakStatusOff, breakStatusSuspended, breakStatusPrompting, breakStatusQuietBadge, breakStatusDeferred
     case dailyContext, greetingHistory, audioHintHelp
-    case sync, current, automaticSync, scope, syncHelp, privacyHelp, enableKeyboard, enableAX, status
-    case request, systemSettings, checkAgain, keyboardHelp, axHelp, dockOnlyHelp
-    case previewHelp, work, interaction, companion
+    case sync, current, automaticSync, scope, syncHelp, status
+    case previewHelp, work, interaction, companionAnimations
 }
 
 extension AppStrings {
@@ -370,7 +375,7 @@ extension AppStrings {
         case .orca: pick(zh: "Orca 联动", en: "Orca Sync")
         case .reminders: pick(zh: "休息提醒", en: "Break Reminders")
         case .tokenSpeed: pick(zh: "Token 速度", en: "Token Speed")
-        case .privacy: pick(zh: "隐私与增强", en: "Privacy & Enhancements")
+        case .companion: pick(zh: "陪伴", en: "Companion")
         case .animations: pick(zh: "动作预览", en: "Animations")
         case .hidden: pick(zh: "已隐藏", en: "Hidden")
         case .appearance: pick(zh: "外观与位置", en: "Appearance & Position")
@@ -391,8 +396,31 @@ extension AppStrings {
         case .comebacksWitnessed: pick(zh: "见证连败翻盘", en: "Comebacks witnessed")
         case .drinksShared: pick(zh: "捧杯共饮", en: "Drinks shared")
         case .breaksTaken: pick(zh: "一起休息", en: "Breaks taken")
-        case .journalPrivacy: pick(zh: "手账只在本机保存匿名计数和日期，不记录路径、工作区名、对话或按键内容。",
-                                   en: "The journal stores only anonymous counts and dates on this Mac. Paths, workspace names, conversations, and keystrokes are never recorded.")
+        case .ritualsCompleted: pick(zh: "时段共度", en: "Time rituals shared")
+        case .journalPrivacy: pick(zh: "手账只在本机保存日期与匿名计数，不记录路径、工作区名、对话或按键内容；清空仅重置手账与今日小结，不影响重逢记录。",
+                                   en: "The journal stores only dates and anonymous counts on this Mac—never paths, workspace names, conversations, or keystrokes. Clearing resets only the journal and today's digest without affecting greeting history.")
+        case .todayDigest: pick(zh: "今日小结", en: "Today's Digest")
+        case .currentTimePhase: pick(zh: "当前本地时段", en: "Current Local Phase")
+        case .todayRitualLabel: pick(zh: "当前时段轻互动", en: "Current Time Ritual")
+        case .ritualCompletedToday: pick(zh: "今日已完成 ✓", en: "Completed Today ✓")
+        case .ritualMenuHint: pick(zh: "可在状态栏或右键菜单触发", en: "Available in menu bar or right-click menu")
+        case .middayQuietWindow: pick(zh: "午间静守中", en: "Midday Quiet Hours")
+        case .middayQuietHint: pick(zh: "11:00–15:00 安静陪伴，下午茶时段将于 15:00 开启",
+                                   en: "Quiet focus from 11:00 to 15:00; tea time opens at 15:00")
+        case .todayRitualsCompletedLabel: pick(zh: "今日已达成", en: "Done today")
+        case .todayHeadPats: pick(zh: "今日摸头", en: "Head pats")
+        case .todayCompletions: pick(zh: "见证完成稿", en: "Completions")
+        case .todayBreaks: pick(zh: "一起休息", en: "Breaks")
+        case .todayActivityEmpty: pick(zh: "今天还没开始计次——摸摸 Miko、见证完成稿或一起休息后会温柔记在这里。",
+                                     en: "A quiet day so far — head pats, witnessed completions, and shared breaks appear here.")
+        case .todayActivityJournalPaused: pick(zh: "陪伴手账已停用，开启后即可记入今日小结与星火成长。",
+                                             en: "Companion journal is paused. Enable it below to track today's digest and Spark growth.")
+        case .sparkGrowthHeader: pick(zh: "星火成长与里程碑", en: "Spark Rank & Milestones")
+        case .maxRankEarned: pick(zh: "已获正式巡林官徽章", en: "Official Spark Ranger Badge Earned")
+        case .milestonesTitle: pick(zh: "同行徽章", en: "Milestones")
+        case .milestoneUnlocked: pick(zh: "已解锁", en: "Unlocked")
+        case .sparkGrowthFooter: pick(zh: "星火值与徽章仅随累计相伴与日常点滴温和生长，不会因忙碌或离开而倒扣。",
+                                      en: "Spark points and milestones grow gently from shared moments—never lost or penalized when you step away.")
         case .breakScheduleHeader: pick(zh: "节奏与提醒", en: "Schedule & Alerts")
         case .breakEnableToggle: pick(zh: "定时提醒起来接杯水", en: "Enable Water & Stretch Reminders")
         case .breakIntervalPresets: pick(zh: "常用间隔", en: "Preset Interval")
@@ -402,8 +430,8 @@ extension AppStrings {
         case .breakBehaviorHeader: pick(zh: "时机与隐私保护", en: "Timing & Privacy")
         case .breakHiddenBehavior: pick(zh: "Miko 未显示时", en: "When Miko Is Hidden")
         case .breakOrcaBreakpointToggle: pick(zh: "趁 Orca 忙碌空档顺势提醒", en: "Time Reminders Around Orca Activity")
-        case .breakOrcaBreakpointHelp: pick(zh: "临近到点且 Orca 刚好开始执行任务时顺势轻提醒；正在等待审批、报错或剧烈敲键时不打扰。",
-                                             en: "Gently prompts near the deadline when Orca starts working; defers during waiting/failure alerts or active typing.")
+        case .breakOrcaBreakpointHelp: pick(zh: "临近到点且 Orca 刚好开始执行任务时顺势轻提醒；正在等待审批、报错或拖拽 Miko 时不打扰。",
+                                             en: "Gently prompts near the deadline when Orca starts working; defers during waiting/failure alerts or while dragging Miko.")
         case .breakEmptyRoomToggle: pick(zh: "离开电脑自动算作已休息", en: "Count Idle Away Time as Break")
         case .breakEmptyRoomPrivacyHelp: pick(zh: "仅在提醒即将触发时按需读取系统空闲时长（L0 零权限），绝不后台轮询，也不读取按键字符或窗口内容；锁屏、熄屏或休眠 ≥5 分钟自动重置计时。",
                                                en: "Reads macOS system idle time only on demand right before a reminder fires (L0, zero permissions, zero polling, never reads keystrokes). Screen lock, display sleep, or system sleep ≥5 min resets the timer.")
@@ -415,24 +443,15 @@ extension AppStrings {
         case .breakStatusPrompting: pick(zh: "正在提醒中", en: "Prompting now")
         case .breakStatusQuietBadge: pick(zh: "待确认（可在菜单栏响应）", en: "Pending in menu bar")
         case .breakStatusDeferred: pick(zh: "等待忙碌空档后提醒", en: "Deferred until pause")
-        case .dailyContext: pick(zh: "日常共生与本地记录", en: "Daily Context & Local Records")
+        case .dailyContext: pick(zh: "日常共生与重逢记录", en: "Daily Context & Greeting History")
+        case .status: pick(zh: "状态", en: "Status")
         case .greetingHistory: pick(zh: "重逢记录", en: "Greeting History")
         case .audioHintHelp: pick(zh: "伴听仅感知系统音频输出是否持续活跃，无需隐私权限，也不录制音频。",
                                   en: "Miko senses only whether system audio output stays active. This requires no privacy permissions and records no audio.")
-        case .privacyHelp: pick(zh: "Miko 默认以 L0 零权限运行。两项增强默认关闭，关闭时不会调用对应的系统接口。MikoPet 从不请求录屏权限。", en: "Miko runs without privacy permissions (L0). Both enhancements are off by default and make no system calls while off. MikoPet never requests Screen Recording.")
-        case .enableKeyboard: pick(zh: "启用键盘敲击节奏同步", en: "Enable Keyboard Rhythm Sync")
-        case .enableAX: pick(zh: "启用辅助功能窗口增强", en: "Enable Enhanced Window Tracking")
-        case .status: pick(zh: "状态", en: "Status")
-        case .request: pick(zh: "请求权限…", en: "Request Permission…")
-        case .systemSettings: pick(zh: "打开系统设置…", en: "Open System Settings…")
-        case .checkAgain: pick(zh: "重新检测", en: "Check Again")
-        case .keyboardHelp: pick(zh: "仅在 Orca 前台感知敲击节拍，不读取字符或键码，密码等安全输入期间暂停。", en: "Only keystroke timing is used while Orca is in front. Characters and key codes are never read. Monitoring pauses during secure input.")
-        case .axHelp: pick(zh: "仅使用 Orca 窗口的位置与大小，不读取窗口标题或控件子树。", en: "Only Orca window geometry is used. Window titles and control hierarchies are never read.")
-        case .dockOnlyHelp: pick(zh: "仅在“仅 Orca 前台吸附”模式下生效。", en: "This enhancement is available in Dock to Orca mode only.")
         case .previewHelp: pick(zh: "在设置窗口内试看动作与倍速，不影响桌面上的 Miko 与 Orca 同步。", en: "Preview actions and playback speed here while desktop Miko and Orca sync continue.")
         case .work: pick(zh: "工作与状态", en: "Work & Status")
         case .interaction: pick(zh: "互动与情绪", en: "Interactions & Emotions")
-        case .companion: pick(zh: "日常与待机", en: "Daily & Idle")
+        case .companionAnimations: pick(zh: "日常与待机", en: "Daily & Idle")
         }
     }
 }

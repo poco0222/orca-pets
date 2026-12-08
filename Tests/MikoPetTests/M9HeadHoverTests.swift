@@ -35,7 +35,7 @@ struct M9HeadHoverTests {
         var now = 0.0
         var pout = GrumpinessEngine()
         for _ in 0..<2 { pout.noteInterruption(preFirstSip: true, dragging: false, eligible: true, now: now) }
-        let active = pout.activatePendingPoutingIfEligible(baseState: .idle, interaction: nil, isTyping: false,
+        let active = pout.activatePendingPoutingIfEligible(baseState: .idle, interaction: nil,
                                                           canPresent: true, now: now)
         #expect(active)
         var enters = 0, exits = 0

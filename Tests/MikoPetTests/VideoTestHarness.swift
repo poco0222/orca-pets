@@ -38,7 +38,8 @@ final class VideoTestDesktop {
     let suite = UUID().uuidString
 
     init(engine: IdleCompanionEngine = IdleCompanionEngine(seed: 0), mode: DisplayMode = .alwaysOnDesktop,
-         lastPresence: Date = Date(), pack: URL = VideoTestDesktop.packRoot) throws {
+         lastPresence: Date = Date(), pack: URL = VideoTestDesktop.packRoot,
+         wallNow: @escaping () -> Date = Date.init, localCalendar: @escaping () -> Calendar = { .autoupdatingCurrent }) throws {
         _ = NSApplication.shared
         defaults = try #require(UserDefaults(suiteName: suite))
         prefs = PetPreferences(defaults: defaults)
@@ -48,6 +49,7 @@ final class VideoTestDesktop {
         let clock = self.clock
         let occlusion = self.settingsOcclusion
         app = AppDelegate(preferences: prefs, orcaTracker: tracker, idleEngine: engine, monotonicNow: { clock.now },
+                          wallNow: wallNow, localCalendar: localCalendar,
                           isSettingsWindowUnoccluded: { _ in !occlusion.isOccluded })
         screens = tracker.currentScreens()
         app.setupPetPanel(panel: panel)

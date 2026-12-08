@@ -27,8 +27,6 @@ final class PetPreferences {
         static let language = "mikoPet.language"
         static let agentScope = "mikoPet.agentScope"
         static let isOrcaSyncPaused = "mikoPet.isOrcaSyncPaused"
-        static let isKeyboardSyncEnabled = "mikoPet.isKeyboardSyncEnabled"
-        static let isAccessibilityTrackingEnabled = "mikoPet.isAccessibilityTrackingEnabled"
         static let isAudioHintEnabled = "mikoPet.isAudioHintEnabled"
         static let lastVisibleTimestamp = "mikoPet.lastVisibleTimestamp"
         static let lastVisibleDate = "mikoPet.lastVisibleDate"
@@ -123,34 +121,15 @@ final class PetPreferences {
         }
     }
 
-    var isKeyboardSyncEnabled: Bool {
-        get {
-            defaults.bool(forKey: Key.isKeyboardSyncEnabled)
-        }
-        set {
-            defaults.set(newValue, forKey: Key.isKeyboardSyncEnabled)
-        }
-    }
-
-    var isAccessibilityTrackingEnabled: Bool {
-        get {
-            defaults.bool(forKey: Key.isAccessibilityTrackingEnabled)
-        }
-        set {
-            defaults.set(newValue, forKey: Key.isAccessibilityTrackingEnabled)
-        }
-    }
-
     var isAudioHintEnabled: Bool {
         get { defaults.object(forKey: Key.isAudioHintEnabled) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.isAudioHintEnabled) }
     }
 
     private static let journalPrefix = "mikoPet.journal."
-    private static let journalCounters: [(String, KeyPath<CompanionJournalSnapshot, Int> & Sendable)] = [
-        ("companionDays", \.companionDays), ("headPats", \.headPats), ("completionsWitnessed", \.completionsWitnessed),
-        ("comebacksWitnessed", \.comebacksWitnessed), ("drinksShared", \.drinksShared), ("breaksTaken", \.breaksTaken)
-    ]
+    private static let journalDataKey = journalPrefix + "snapshot"
+    private static let legacyJournalKeys = ["companionDays", "headPats", "completionsWitnessed",
+                                            "comebacksWitnessed", "drinksShared", "breaksTaken", "lastCountedDayKey"]
 
     var isCompanionJournalEnabled: Bool {
         get { defaults.object(forKey: Self.journalPrefix + "isEnabled") as? Bool ?? true }
@@ -158,6 +137,11 @@ final class PetPreferences {
     }
 
     var companionJournal: CompanionJournalSnapshot {
+        if let data = defaults.data(forKey: Self.journalDataKey),
+           var journal = try? JSONDecoder().decode(CompanionJournalSnapshot.self, from: data) {
+            journal.isEnabled = isCompanionJournalEnabled
+            return journal
+        }
         func count(_ name: String) -> Int { defaults.integer(forKey: Self.journalPrefix + name) }
         return .init(isEnabled: isCompanionJournalEnabled, companionDays: count("companionDays"),
                      lastCountedDayKey: defaults.string(forKey: Self.journalPrefix + "lastCountedDayKey"),
@@ -166,22 +150,23 @@ final class PetPreferences {
                      breaksTaken: count("breaksTaken"))
     }
 
-    func recordJournal(_ update: (inout CompanionJournalSnapshot) -> Void) {
-        guard isCompanionJournalEnabled else { return }
+    @discardableResult
+    func recordJournal(_ update: (inout CompanionJournalSnapshot) -> Void) -> Bool {
+        guard isCompanionJournalEnabled else { return false }
         let previous = companionJournal
         var next = previous
         update(&next)
-        for (name, count) in Self.journalCounters where next[keyPath: count] != previous[keyPath: count] {
-            defaults.set(next[keyPath: count], forKey: Self.journalPrefix + name)
-        }
-        if next.lastCountedDayKey != previous.lastCountedDayKey {
-            defaults.set(next.lastCountedDayKey, forKey: Self.journalPrefix + "lastCountedDayKey")
-        }
+        guard previous != next, let data = try? JSONEncoder().encode(next) else { return false }
+        defaults.set(data, forKey: Self.journalDataKey)
+        for key in Self.legacyJournalKeys { defaults.removeObject(forKey: Self.journalPrefix + key) }
+        return true
     }
 
+    var companionDayLedger: CompanionDayLedger { companionJournal.dayLedger }
+
     func clearCompanionJournal() {
-        for (name, _) in Self.journalCounters { defaults.removeObject(forKey: Self.journalPrefix + name) }
-        defaults.removeObject(forKey: Self.journalPrefix + "lastCountedDayKey")
+        defaults.removeObject(forKey: Self.journalDataKey)
+        for key in Self.legacyJournalKeys { defaults.removeObject(forKey: Self.journalPrefix + key) }
     }
 
     var lastVisibleTimestamp: TimeInterval? { defaults.object(forKey: Key.lastVisibleTimestamp) as? Double }

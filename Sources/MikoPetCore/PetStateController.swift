@@ -56,7 +56,6 @@ public struct PetStateController: Equatable, Sendable {
     public private(set) var breakOverlay: PetBreakOverlay?
     public private(set) var idleActivity: PetIdleActivity?
     public private(set) var directorStep: DirectorStep?
-    public private(set) var isTyping = false
     public private(set) var isPouting = false
     public let hoverCooldown: TimeInterval
 
@@ -80,7 +79,7 @@ public struct PetStateController: Equatable, Sendable {
     }
 
     public var isSleeping: Bool {
-        baseState == .idle && interaction == nil && breakOverlay == nil && !isTyping && !isPouting && directorStep == nil && idleActivity == .sleeping
+        baseState == .idle && interaction == nil && breakOverlay == nil && !isPouting && directorStep == nil && idleActivity == .sleeping
     }
 
     public var currentAnimation: PetStateName {
@@ -92,9 +91,6 @@ public struct PetStateController: Equatable, Sendable {
                 case .beckon(.stand): return .remindStand
                 case .celebrate: return .cheerJump
                 }
-            }
-            if isTyping {
-                return .running
             }
             if isPouting { return .pouting }
             if let directorStep { return directorStep.animation }
@@ -143,7 +139,7 @@ public struct PetStateController: Equatable, Sendable {
     }
 
     public mutating func setPouting(_ active: Bool) {
-        isPouting = active && baseState == .idle && interaction == nil && !isTyping
+        isPouting = active && baseState == .idle && interaction == nil
         if isPouting {
             directorStep = nil
             idleActivity = nil
@@ -152,7 +148,7 @@ public struct PetStateController: Equatable, Sendable {
 
     public mutating func setDirectorStep(_ step: DirectorStep?) {
         guard let step else { clearDirectorStep(); return }
-        guard interaction == nil, !isTyping, !isPouting, baseState == (step.allowsReviewBase ? .review : .idle) else { return }
+        guard interaction == nil, breakOverlay == nil, !isPouting, baseState == (step.allowsReviewBase ? .review : .idle) else { return }
         directorStep = step
         idleActivity = nil
     }
@@ -166,7 +162,7 @@ public struct PetStateController: Equatable, Sendable {
             idleActivity = nil
             return
         }
-        guard baseState == .idle, interaction == nil, !isTyping, !isPouting, directorStep == nil else {
+        guard baseState == .idle, interaction == nil, breakOverlay == nil, !isPouting, directorStep == nil else {
             return
         }
         idleActivity = newActivity
@@ -179,19 +175,6 @@ public struct PetStateController: Equatable, Sendable {
 
     public mutating func cancelIdleActivity() {
         idleActivity = nil
-    }
-
-    public mutating func setTyping(_ active: Bool) {
-        isTyping = active
-        if active {
-            isPouting = false
-            directorStep = nil
-            idleActivity = nil
-        }
-    }
-
-    public mutating func cancelTyping() {
-        isTyping = false
     }
 
     public mutating func handleSingleClick() {
@@ -261,7 +244,7 @@ public struct PetStateController: Equatable, Sendable {
                 breakOverlay = nil
                 return true
             }
-            if !isTyping, let directorStep, directorStep.duration == nil {
+            if let directorStep, directorStep.duration == nil {
                 self.directorStep = nil
                 return true
             }

@@ -4,6 +4,42 @@ import MikoVideoCore
 import Testing
 
 struct VideoDirectorEngineTests {
+    @Test(arguments: [false, true])
+    func workingRelayStaysActiveAcrossPhasesWhenItsLoopIsAllowed(_ alreadyLooping: Bool) throws {
+        var engine = VideoDirectorEngine(manifest: videoTestManifest(), seed: 1)
+        _ = engine.request(.working, timePhase: .morning)
+        if alreadyLooping { _ = engine.finished() }
+        let current = try #require(engine.command)
+        #expect(engine.request(.working, timePhase: .daytime) == nil)
+        #expect(engine.command == current)
+        #expect(engine.peekNextLoopCommand() == nil && engine.loopCompleted() == nil)
+        if !alreadyLooping { #expect(engine.finished()?.clipPath == "work-loop.mov") }
+    }
+
+    @Test(arguments: [false, true])
+    func workingRelayChangesAcrossPhasesWhenItsLoopIsExcluded(_ alreadyLooping: Bool) {
+        var manifest = videoTestManifest()
+        manifest.slots.relays["working"]?.append(.init(start: "day-start.mov", loop: "day-loop.mov", end: "day-end.mov"))
+        manifest.clipTimePhases = ["work-loop.mov": ["morning"], "day-loop.mov": ["daytime"]]
+        var engine = VideoDirectorEngine(manifest: manifest, seed: 1)
+        #expect(engine.request(.working, timePhase: .morning)?.clipPath == "work-start.mov")
+        if alreadyLooping { #expect(engine.finished()?.clipPath == "work-loop.mov") }
+        let change = engine.request(.working, timePhase: .daytime)
+        #expect(engine.peekNextLoopCommand() == nil && engine.loopCompleted() == nil)
+        if alreadyLooping {
+            #expect(change?.clipPath == "work-end.mov")
+        } else {
+            #expect(change == nil)
+            var prefetch = engine
+            let expected = prefetch.finished()
+            #expect(expected?.clipPath == "work-end.mov" && engine.finished() == expected)
+        }
+        var prefetch = engine
+        let expected = prefetch.finished()
+        #expect(expected?.clipPath == "day-start.mov" && engine.finished() == expected)
+        #expect(engine.finished()?.clipPath == "day-loop.mov")
+    }
+
     @Test(arguments: VideoPlaybackTempo.allCases)
     func semanticPlaybackRates(_ tempo: VideoPlaybackTempo) {
         func expected(_ lively: Double, _ brisk: Double) -> Double {
@@ -55,8 +91,9 @@ struct VideoDirectorEngineTests {
         manifest.slots.loops["idle"] = ["idle.mov", "ear.mov"]
         var engine = VideoDirectorEngine(manifest: manifest, seed: 1)
         #expect(engine.tempo == .lively && engine.setTempo(.original) == nil)
-        let request = engine.request(.idle, preferredClipHint: "ear")
+        let request = engine.request(.idle)
         let before = try #require(request)
+        for _ in 0..<3 where engine.peekNextLoopCommand() == nil { _ = engine.loopCompleted() }
         let forecast = try #require(engine.peekNextLoopCommand())
         let updated = engine.setTempo(.brisk)
         let after = try #require(updated)
@@ -105,7 +142,7 @@ extension VideoDirectorEngineTests {
         m.slots.oneShots["idleVignette"] = ["drinking-tea.mov"]
         func trace(_ seed: UInt64) throws -> [VideoPlaybackCommand] {
             var e = VideoDirectorEngine(manifest: m, seed: seed), result: [VideoPlaybackCommand] = []
-            _ = e.request(.idle, preferredClipHint: "idle-breathe")
+            _ = e.request(.idle)
             for _ in 0..<100 {
                 let playing = try #require(e.command)
                 if playing.shouldLoop {
@@ -133,58 +170,10 @@ extension VideoDirectorEngineTests {
         }
         let t = try trace(17)
         #expect(try trace(17) == t)
-        #expect(t.contains { $0.reason == .idleVignette } && t.contains { $0.clipPath == "idle-ear-play.mov" })
+        #expect(t.allSatisfy { $0.reason == .idle } && t.contains { $0.clipPath == "idle-ear-play.mov" })
         var stable = VideoDirectorEngine(manifest: videoTestManifest(), seed: 9)
         _ = stable.request(.idle)
         for _ in 0..<12 { #expect(stable.loopCompleted() == nil && stable.peekNextLoopCommand() == nil) }
-    }
-
-    @Test(arguments: [VideoSlot.idle, .idleVignette])
-    func typingDeadlineAndMinimumLoopBothRequired(_ fallback: VideoSlot) {
-        var e = VideoDirectorEngine(manifest: videoTestManifest(), seed: 13)
-        #expect(e.request(.working, isTypingDriven: true, now: 1)?.clipPath == "work-start.mov")
-        #expect(e.request(fallback, now: 2) == nil && e.nextDeadline(now: 2) == 3.5)
-        #expect(e.advance(now: 4) == nil && e.nextDeadline(now: 4) == nil)
-        #expect(e.finished(now: 5)?.clipPath == "work-loop.mov" && e.command?.crossfadeMs == 0)
-        #expect(e.advance(now: 6) == nil)
-        #expect(e.loopCompleted(now: 7)?.clipPath == "work-end.mov" && e.command?.crossfadeMs == 0)
-        #expect(e.finished(now: 8)?.reason == fallback)
-        _ = e.request(.working, isTypingDriven: true, now: 9)
-        _ = e.finished(now: 10)
-        #expect(e.loopCompleted(now: 11) == nil)
-        #expect(e.request(fallback, now: 12) == nil && e.advance(now: 13) == nil)
-        #expect(e.request(.working, isTypingDriven: true, now: 13) == nil && e.nextDeadline(now: 13) == nil)
-        #expect(e.advance(now: 14) == nil && e.command?.clipPath == "work-loop.mov")
-        #expect(e.request(fallback, now: 15) == nil && e.advance(now: 16.49) == nil)
-        #expect(e.advance(now: 16.5)?.clipPath == "work-end.mov")
-    }
-
-    @Test(arguments: [VideoSlot.clickWave, .pokeBody, .touchTail, .cheer, .petted, .waiting, .review, .failed, .sleeping, .pouting],
-          [false, true])
-    func typingLoopYieldsToInteractionsAndStatus(_ slot: VideoSlot, _ pendingIdle: Bool) {
-        var engine = VideoDirectorEngine(manifest: videoTestManifest(), seed: 13)
-        _ = engine.request(.working, isTypingDriven: true, now: 0)
-        #expect(engine.finished(now: 1)?.clipPath == "work-loop.mov")
-        if pendingIdle {
-            #expect(engine.request(.idle, now: 1.1) == nil)
-            #expect(engine.nextDeadline(now: 1.1) != nil)
-        }
-        let end = engine.request(slot, now: 1.2)
-        #expect(end?.clipPath == "work-end.mov" && end?.crossfadeMs == 0)
-        #expect(engine.nextDeadline(now: 1.2) == nil)
-        #expect(engine.finished(now: 2)?.reason == slot)
-    }
-
-    @Test(arguments: [false, true])
-    func typingIntroQueuesClickWithoutInsertingWorkLoop(_ pendingIdle: Bool) {
-        var engine = VideoDirectorEngine(manifest: videoTestManifest(), seed: 13)
-        #expect(engine.request(.working, isTypingDriven: true)?.clipPath == "work-start.mov")
-        if pendingIdle { #expect(engine.request(.idle, now: 0.1) == nil) }
-        #expect(engine.request(.clickWave, now: 0.2) == nil)
-        #expect(engine.command?.clipPath == "work-start.mov" && engine.nextDeadline(now: 0.2) == nil)
-        let end = engine.finished(now: 1)
-        #expect(end?.clipPath == "work-end.mov" && end?.crossfadeMs == 0)
-        #expect(engine.finished(now: 2)?.reason == .clickWave)
     }
 
     @Test func introQueuesInteractionAndOnlyDragCutsImmediately() {
@@ -193,9 +182,9 @@ extension VideoDirectorEngineTests {
         #expect(e.request(.clickWave) == nil)
         #expect(e.finished()?.clipPath == "work-end.mov" && e.command?.crossfadeMs == 0)
         #expect(e.finished()?.reason == .clickWave && e.command?.crossfadeMs == 150)
-        _ = e.request(.working, isTypingDriven: true)
+        _ = e.request(.working)
         #expect(e.request(.idle) == nil)
-        #expect(e.request(.dragged, interrupt: true)?.crossfadeMs == 120 && e.nextDeadline(now: 0) == nil)
+        #expect(e.request(.dragged, interrupt: true)?.crossfadeMs == 120)
     }
 
     @Test func clipsFollowActivitiesIncludingSameSlotAndSingleWake() {
@@ -219,16 +208,47 @@ extension VideoDirectorEngineTests {
         #expect(e.finished()?.clipPath == "sleep-end.mov" && e.isPlayingOneShot)
         #expect(e.finished()?.reason == .idle)
         var fallback = VideoDirectorEngine(manifest: videoTestManifest(), seed: 1)
-        #expect(fallback.request(.sleeping, preferredClipHint: "sleep-end", forceOneShot: true)?.shouldLoop == false)
-        #expect(fallback.finished()?.reason == .idle)
+        #expect(fallback.request(.sleeping, preferredClipHint: "sleep-end", forceOneShot: true)?.shouldLoop == true)
+        #expect(fallback.command?.reason == .idle && fallback.finished() == nil)
     }
 
     @Test func everyBubbleSlotRotatesWithoutRepeats() {
+        let phasedSlots: Set<VideoSlot> = [.idle, .working, .sleeping, .clickWave, .cheer, .idleVignette, .remindWater, .remindStand]
         for slot in VideoSlot.allCases {
-            var a = VideoSpeechBubble(seed: 23), b = a
-            let words = (0..<40).map { _ in a.next(for: slot) }
-            #expect(words == (0..<40).map { _ in b.next(for: slot) })
-            #expect(Set(words).count >= 3 && zip(words, words.dropFirst()).allSatisfy { $0 != $1 })
+            var localizedWords: Set<String> = []
+            for language: VideoSpeechLanguage in [.zhHans, .en] {
+                var sameLanguage: Set<String> = []
+                for phase in VideoTimePhase.allCases {
+                    var a = VideoSpeechBubble(seed: 23), b = a
+                    let words = (0..<40).map { _ in a.next(for: slot, language: language, phase: phase) }
+                    #expect(words == (0..<40).map { _ in b.next(for: slot, language: language, phase: phase) })
+                    #expect(Set(words).count >= 3 && zip(words, words.dropFirst()).allSatisfy { $0 != $1 })
+                    if phasedSlots.contains(slot) { #expect(sameLanguage.isDisjoint(with: words)) }
+                    sameLanguage.formUnion(words)
+                }
+                #expect(localizedWords.isDisjoint(with: sameLanguage))
+                localizedWords.formUnion(sameLanguage)
+            }
         }
+    }
+
+    @Test func exactStemsAndPhaseFallbackMatchThePrefetchedSuccessor() {
+        var manifest = videoTestManifest()
+        manifest.slots.oneShots["idleVignette"] = ["tea/drinking-tea-deluxe.mov", "tea/Drinking-Tea.MOV", "sneak-snack.mov"]
+        manifest.clipTimePhases = [
+            "tea/drinking-tea-deluxe.mov": ["morning"], "tea/Drinking-Tea.MOV": ["evening"], "sneak-snack.mov": ["morning"]
+        ]
+        var engine = VideoDirectorEngine(manifest: manifest, seed: 2)
+        #expect(engine.request(.idleVignette, preferredClipHint: "DRINKING-TEA", timePhase: .morning)?.clipPath == "tea/Drinking-Tea.MOV")
+        var forecast = engine
+        let missing = forecast.finished(returningTo: .idleVignette, preferredClipHint: "tea")
+        #expect(missing?.reason == .idle && missing?.clipPath == "idle.mov" && missing?.shouldLoop == true)
+        #expect(engine.finished(returningTo: .idleVignette, preferredClipHint: "tea") == missing)
+        #expect(engine.request(.idleVignette, timePhase: .evening)?.clipPath == "tea/Drinking-Tea.MOV")
+        forecast = engine
+        let phaseFiltered = forecast.finished(returningTo: .idleVignette, timePhase: .lateNight)
+        #expect(phaseFiltered?.reason == .idle && phaseFiltered?.shouldLoop == true)
+        #expect(engine.finished(returningTo: .idleVignette, timePhase: .lateNight) == phaseFiltered)
+        #expect(engine.request(.idleVignette, preferredClipHint: "tea/drinking-tea")?.reason == .idle)
     }
 }

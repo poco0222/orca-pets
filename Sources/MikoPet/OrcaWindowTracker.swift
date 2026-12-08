@@ -275,18 +275,9 @@ class OrcaWindowTracker {
         )
     }
 
-    func currentFrontmostApplicationPID() -> Int32? {
-        guard let frontmost = NSWorkspace.shared.frontmostApplication, !frontmost.isTerminated else {
-            return nil
-        }
-        return frontmost.processIdentifier
-    }
-
     func currentOrcaResolution(
         for process: OrcaProcessStatus,
-        screens: [ScreenMetrics],
-        preferredAXCGFrame: CGRect? = nil,
-        preferredWindowID: UInt32? = nil
+        screens: [ScreenMetrics]
     ) -> OrcaWindowResolution {
         guard process.isRunning, let pid = process.pid else {
             return .notRunning
@@ -308,9 +299,7 @@ class OrcaWindowTracker {
         let selected = WindowPlacement.selectOrcaWindow(
             from: candidates,
             orcaPID: pid,
-            screens: screens,
-            preferredAXCGFrame: preferredAXCGFrame,
-            preferredWindowID: preferredWindowID
+            screens: screens
         )
         return OrcaWindowResolution(
             snapshot: OrcaRuntimeSnapshot(
