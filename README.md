@@ -9,9 +9,11 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 - **纯值类型白名单测速核心（`Sources/MikoSpeedCore/`）与只读事件驱动采集层（`Sources/MikoPet/Speed/`）**：
   - 完整迁入 `TokSpeed Lite` 测速能力（保留 MIT 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 归属，打包时随 `LICENSE` 一并写入 `Contents/Resources/`），支持本机 Antigravity / Codex / Claude Code 与可选远端 SSH Claude Code 的 3 秒滑动窗口实时输出速度（`t/s`）、在途参考速度估算、结束后停留展示、模型思考强度校准条、加速档位（`Fast` / `Ultrafast` / `Flex`）与最多 12 行父子代理树。
   - **严格对齐 MikoPet 隐私与低唤醒红线**：默认关闭且零后台调用（未开启时不创建采集器、队列、监听或定时器）；Codex / Claude Code JSONL 全面改写为嵌套 `Decodable` 白名单解码，消除整行字典反序列化、跨轮原始半行缓存（改按字节偏移重读并跳过超长行）与用户消息文本中断读取；Antigravity 使用非默认只读 SQLite VFS（`mikopet-speed-ro`，绝不创建 WAL/SHM，大 Blob 跳读）；文件路径止步采集层、引擎仅使用进程内不透明 ID；远端 SSH 使用 `BatchMode=yes` 与 `StrictHostKeyChecking=yes`（绝不自动改写 `~/.ssh/known_hosts`），断开原因为结构化枚举、不回显原始 `stderr`；空闲期零周期定时器唤醒（纯 FSEvents 驱动，仅在活跃生成或停留期挂一次性刷新定时器），锁屏/休眠/关闭开关立即彻底停采归零唤醒并清空旧态。
-- **统一状态栏菜单、原生设置页与只读配置导入（`Sources/MikoPet/{MikoPetApp,SettingsView,SettingsWindowController,PetPreferences}.swift`、`Sources/MikoPet/Speed/{SpeedAgentIcons,SpeedMenuViews,SpeedStrings}.swift`、`Sources/MikoPetCore/Localization.swift`）**：
+- **统一状态栏菜单、纯模型视图、Orca 父子代理树与原生设置页（`Sources/MikoPet/{MikoPetApp,SettingsView,SettingsWindowController,PetPreferences}.swift`、`Sources/MikoPet/Speed/{SpeedMenuViews,SpeedOrcaLineageReader,SpeedStrings}.swift`、`Sources/MikoSpeedCore/OrcaLineage.swift`、`Sources/MikoPetCore/Localization.swift`）**：
   - 复用 `MikoPet` 现有唯一状态栏项：未开启时保持原版纯爪印与精简菜单；开启后在爪印旁紧凑显示实时速度（`72 t/s` / `· 68 t/s` / `— t/s`），展开统一菜单顶部就地无闪烁实时刷新速度摘要、最多 12 行代理树与远端主机状态（关闭菜单零行视图刷新开销，桌宠右键菜单保持精简）；隐藏 Miko 或吸附非前台期间菜单栏测速继续常驻，结果不驱动 Miko 动作。
-  - 设置窗口新增中英双语「Token 速度 / Token Speed」页：管理总开关、本机三路来源、结束停留秒数、远端 SSH 主机（增删改/启停/立即重连）以及单向只读导入旧 `~/.config/tokspeed.json`（绝不自动创建或覆写外部 JSON 文件）；详录见 [docs/changes/token-speed-monitor.md](docs/changes/token-speed-monitor.md)。
+  - **菜单栏只看模型且精简摘要**：下拉顶部摘要仅保留实时输出与空闲状态（不再展示「最近一轮 / 上轮」明细），代理行统一去除工具来源图标与来源名称（`Antigravity` / `Codex` / `Claude Code`），改以三态状态圆点（绿=生成中、橙=工具中、灰=空闲）+ 模型名（远端附 `[host]`，未知模型显示中性占位）+ 树形连线呈现。
+  - **Orca 父子代理树适配（本机 + 远端）**：在不新增 FSEvents 监听与空闲定时唤醒的前提下，复用只读 SQLite VFS（`mikopet-speed-ro`）仅提取本机 `orchestration.db` / `agent-session-domain.db` 的不透明会话与派单 ID（以及远端只读 SSH 通道内的零落盘白名单 ID 映射，支持多 nativeId 轮换、精确按派单/任务认领与非结构化 pane 歧义保护），将跨工具 Orca 派单与各工具原生子代理自然组合成多级树（工具原生父子关系优先级更高）；详录见 [docs/changes/speed-model-only-and-orca-lineage.md](docs/changes/speed-model-only-and-orca-lineage.md) 与 [docs/changes/token-speed-monitor.md](docs/changes/token-speed-monitor.md)。
+  - 设置窗口新增中英双语「Token 速度 / Token Speed」页：管理总开关、本机三路来源、结束停留秒数、远端 SSH 主机（增删改/启停/立即重连）以及单向只读导入旧 `~/.config/tokspeed.json`（绝不自动创建或覆写外部 JSON 文件）。
 
 ### 设置窗口内嵌动作预览、拓宽分栏布局与 macOS 官方外观基准
 

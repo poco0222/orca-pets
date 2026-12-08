@@ -415,15 +415,71 @@ struct SpeedPresentationTests {
         #expect(!prefs.isSpeedMonitorEnabled)
     }
 
-    @Test("Geometric agent icons render crisp non-empty images for every source")
-    func geometricAgentIcons() {
-        for source in SpeedSourceKind.allCases {
-            let parentIcon = SpeedAgentIcons.image(for: source, size: 15)
-            let childIcon = SpeedAgentIcons.image(for: source, size: 13)
-            #expect(parentIcon.size == NSSize(width: 15, height: 15))
-            #expect(childIcon.size == NSSize(width: 13, height: 13))
-            #expect(source == .codex ? parentIcon.isTemplate : !parentIcon.isTemplate)
+    @Test("Model-only menu formatting hides tool sources and last/previous-turn summary lines")
+    func modelOnlyMenuPresentation() throws {
+        let zh = SpeedStrings(language: .zhHans)
+        let en = SpeedStrings(language: .en)
+        let snap = sampleSnapshot()
+
+        let rootTitle = SpeedMenuFormatting.agentRowTitle(for: snap.agents[0], strings: zh)
+        #expect(rootTitle == .init(primary: "gpt-6.2-sol", hostSuffix: nil, isUnknownModel: false))
+
+        let childTitle = SpeedMenuFormatting.agentRowTitle(for: snap.agents[1], strings: zh)
+        #expect(childTitle == .init(primary: "claude-opus-5-5", hostSuffix: " [remote-vm]", isUnknownModel: false))
+
+        var orphan = snap.agents[1]
+        orphan.depth = 0
+        orphan.isSubagent = true
+        orphan.host = "local"
+        #expect(SpeedMenuFormatting.agentRowTitle(for: orphan, strings: en)
+                == .init(primary: "↳ claude-opus-5-5", hostSuffix: nil, isUnknownModel: false))
+
+        var unknownModelAgent = snap.agents[0]
+        unknownModelAgent.model = nil
+        #expect(SpeedMenuFormatting.agentRowTitle(for: unknownModelAgent, strings: zh)
+                == .init(primary: "未知模型", hostSuffix: nil, isUnknownModel: true))
+        #expect(SpeedMenuFormatting.agentRowTitle(for: unknownModelAgent, strings: en)
+                == .init(primary: "Unknown model", hostSuffix: nil, isUnknownModel: true))
+
+        #expect(SpeedMenuFormatting.shortModel("a-very-long-model-name-exceeding-limit") == "a-very-long-model-name-…")
+
+        func collectLabels(in view: NSView) -> [String] {
+            var out: [String] = []
+            if let field = view as? NSTextField { out.append(field.stringValue) }
+            for child in view.subviews { out += collectLabels(in: child) }
+            return out
         }
+
+        // Verify rendered NSMenuItem views contain zero tool source names and never show "最近一轮" / "上轮".
+        let section = SpeedMenuSectionController()
+        let menu = NSMenu()
+        var holdingSnap = snap
+        holdingSnap.generatingCount = 0
+        holdingSnap.liveOutputRate = 0
+        holdingSnap.holdRemainingMs = 5_000
+        section.reconcile(in: menu, snapshot: holdingSnap, suspended: false, strings: zh, allowWidthResize: true)
+
+        let summaryTexts = menu.items.first?.view.map(collectLabels) ?? []
+        #expect(summaryTexts == [zh.idleNow])
+
+        let allRenderedTexts = menu.items.compactMap(\.view).flatMap(collectLabels)
+        for text in allRenderedTexts {
+            #expect(!text.contains("Antigravity"))
+            #expect(!text.contains("Codex"))
+            #expect(!text.contains("Claude Code"))
+            #expect(!text.contains("最近一轮"))
+            #expect(!text.contains("上轮"))
+            #expect(!text.contains("Last Turn"))
+            #expect(!text.contains("Prev "))
+        }
+        #expect(allRenderedTexts.contains { $0.contains("gpt-6.2-sol") })
+        #expect(allRenderedTexts.contains { $0.contains("claude-opus-5-5") })
+
+        // Even after hold expires with lastTurn retained, summary stays concise idle without previous-turn detail.
+        holdingSnap.holdRemainingMs = 0
+        section.reconcile(in: menu, snapshot: holdingSnap, suspended: false, strings: en, allowWidthResize: false)
+        let enSummaryTexts = menu.items.first?.view.map(collectLabels) ?? []
+        #expect(enSummaryTexts == [en.idleNow])
     }
 
     @Test("Remote host editor validates destinations, ports, and preserves IDs on edit")

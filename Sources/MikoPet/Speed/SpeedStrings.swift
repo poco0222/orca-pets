@@ -17,14 +17,10 @@ struct SpeedStrings: Equatable, Sendable {
     func activeCount(_ count: Int) -> String {
         pick(zh: "  ·  活跃 \(count)", en: "  ·  Active \(count)")
     }
-    var lastTurnPrefix: String { pick(zh: "最近一轮: ", en: "Last Turn: ") }
     var idleNow: String { pick(zh: "当前空闲", en: "Idle") }
     var noRecentOutput: String { pick(zh: "  ·  暂无近期输出记录", en: "  ·  No recent output") }
-    func previousTurnDetail(rate: String, detail: String) -> String {
-        pick(zh: "  ·  上轮 \(rate) t/s (\(detail))", en: "  ·  Prev \(rate) t/s (\(detail))")
-    }
     var pausedForLockOrSleep: String { pick(zh: "锁屏或休眠中已暂停测速", en: "Speed monitor paused (locked/asleep)") }
-    var subagentFallback: String { pick(zh: "子代理", en: "Subagent") }
+    var unknownModel: String { pick(zh: "未知模型", en: "Unknown model") }
     var generatingEllipsis: String { pick(zh: "生成中…", en: "Generating…") }
     func avgRate(_ rate: String) -> String {
         pick(zh: "均 \(rate) t/s", en: "avg \(rate) t/s")

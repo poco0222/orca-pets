@@ -81,6 +81,7 @@ public struct SpeedEngine: Sendable {
         nowMs: Int64,
         remoteStatuses: [String: SpeedRemoteHostStatus] = [:],
         codexCatalog: CodexEffortCatalog = .empty,
+        orcaLineage: SpeedOrcaLineageMap = .empty,
         maxVisibleAgents: Int = 12
     ) -> SpeedSnapshot {
         let windowStart = nowMs - Self.liveWindowMs
@@ -205,13 +206,21 @@ public struct SpeedEngine: Sendable {
             sessionKey: { agents[$0]?.sessionKey },
             activity: { allLastActivity[$0] ?? 0 }
         )
+        let allAvailableSessionKeys = Set(allSessionKeyToId.keys)
+
+        func resolvedParentKey(for agent: SpeedAgentState) -> String? {
+            if let native = agent.parentSessionKey { return native }
+            guard let sk = agent.sessionKey else { return nil }
+            return orcaLineage.resolveParent(forChildSessionKey: sk, availableSessionKeys: allAvailableSessionKeys)
+        }
 
         // Pull in retained parent agents of any visible subagent so the parent-child tree stays intact.
         for id in Array(includedIds) {
             var curId = id
             var seen: Set<String> = [id]
             for _ in 0..<4 {
-                guard let parentKey = agents[curId]?.parentSessionKey,
+                guard let currentAgent = agents[curId],
+                      let parentKey = resolvedParentKey(for: currentAgent),
                       let parentId = allSessionKeyToId[parentKey],
                       !seen.contains(parentId) else { break }
                 seen.insert(parentId)
@@ -228,6 +237,7 @@ public struct SpeedEngine: Sendable {
             let phase = Self.effectivePhase(for: agent, nowMs: nowMs)
             let rate = (agentTokensInWindow[agent.id] ?? 0) / windowSec
             let resolvedModel = agent.model ?? lastTurnForAgent?.record.model
+            let effectiveParent = resolvedParentKey(for: agent)
             let meter: (filled: Int, total: Int)
             if let eff = agent.effort {
                 meter = EffortParser.meter(
@@ -249,10 +259,10 @@ public struct SpeedEngine: Sendable {
                 effortTotal: meter.total,
                 speedTier: agent.speedTier,
                 sessionKey: agent.sessionKey,
-                parentSessionKey: agent.parentSessionKey,
+                parentSessionKey: effectiveParent,
                 subagentName: agent.subagentName,
                 depth: 0,
-                isSubagent: agent.parentSessionKey != nil,
+                isSubagent: effectiveParent != nil,
                 isLastChild: false,
                 ancestorHasNextSibling: [],
                 phase: phase,
