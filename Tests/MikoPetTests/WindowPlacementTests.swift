@@ -5,65 +5,18 @@ import Testing
 
 @Suite("WindowPlacement")
 struct WindowPlacementTests {
-    @Test("AX selects the unique visible Orca window even behind another window, and uses the CG rectangle in points")
-    func uniqueAccessibilityMatch() {
-        let front = CGRect(x: 200, y: 50, width: 600, height: 500)
-        let back = CGRect(x: -1600, y: 150, width: 650, height: 540)
+    @Test func firstValidCGCandidateKeepsIDAndConvertsAcrossDisplays() {
+        let front = CGRect(x: -1600, y: 150, width: 650, height: 540)
         func candidate(_ id: UInt32, _ rect: CGRect, pid: Int32 = 42, visible: Bool = true) -> CGWindowCandidate {
-            CGWindowCandidate(windowID: id, ownerPID: pid, layer: 0, alpha: 1, isOnScreen: visible, cgBounds: rect)
+            .init(windowID: id, ownerPID: pid, layer: 0, alpha: 1, isOnScreen: visible, cgBounds: rect)
         }
-        let windows = [candidate(1, front), candidate(9, back, pid: 24), candidate(8, back, visible: false), candidate(2, back)]
-        func choose(_ frame: CGRect?, id: UInt32? = nil) -> SelectedOrcaWindow? {
-            WindowPlacement.selectOrcaWindow(from: windows, orcaPID: 42, screens: dualScreens,
-                                             preferredAXCGFrame: frame, preferredWindowID: id)
-        }
-        let match = choose(back.insetBy(dx: 2, dy: 2))
-        #expect(match?.windowID == 2 && match?.usedAccessibilityMatch == true)
+        let rejected = [candidate(1, front, pid: 24), candidate(2, front, visible: false), candidate(3, .infinite)]
+        let candidates = rejected + [candidate(4, front), candidate(5, front.offsetBy(dx: 1700, dy: 0))]
+        let match = WindowPlacement.selectOrcaWindow(from: candidates, orcaPID: 42, screens: dualScreens)
+        #expect(match?.windowID == 4)
         #expect(match?.appKitFrame == CGRect(x: -1600, y: 750, width: 650, height: 540))
-        #expect(choose(back.insetBy(dx: 2.01, dy: 0))?.usedAccessibilityMatch == false)
-        #expect(choose(nil, id: 2)?.windowID == 2)
-        #expect(choose(nil, id: 8)?.windowID == 1)
-        #expect(choose(back, id: 1)?.windowID == 2)
-        let duplicate = WindowPlacement.selectOrcaWindow(from: windows + [candidate(3, back)], orcaPID: 42,
-                                                          screens: dualScreens, preferredAXCGFrame: back)
-        #expect(duplicate?.windowID == 1 && duplicate?.usedAccessibilityMatch == false)
-
-        // Ambiguous AX match must still fall back to L0 frontmost (window 1) even when an older trackedWindowID (2) is supplied.
-        let ambiguousWithTrackedID = WindowPlacement.selectOrcaWindow(
-            from: [candidate(1, front), candidate(3, back), candidate(2, back)],
-            orcaPID: 42,
-            screens: dualScreens,
-            preferredAXCGFrame: back,
-            preferredWindowID: 2
-        )
-        #expect(ambiguousWithTrackedID?.windowID == 1 && ambiguousWithTrackedID?.usedAccessibilityMatch == false)
-
-        // Zero AX match (e.g. tracked window moved > 2pt during drag before AXWindowMoved fires) still follows trackedWindowID.
-        let movedBack = back.offsetBy(dx: 40, dy: 20)
-        let dragFollow = WindowPlacement.selectOrcaWindow(
-            from: [candidate(1, front), candidate(2, movedBack)],
-            orcaPID: 42,
-            screens: dualScreens,
-            preferredAXCGFrame: back,
-            preferredWindowID: 2
-        )
-        #expect(dragFollow?.windowID == 2 && dragFollow?.usedAccessibilityMatch == true)
-    }
-
-    @Test("Invalid geometry or an absent Space/window never becomes an accessibility match")
-    func invalidAccessibilityGeometry() {
-        let rect = CGRect(x: 0, y: 30, width: 200, height: 150)
-        let candidate = CGWindowCandidate(windowID: 42, ownerPID: 12, layer: 0, alpha: 1, isOnScreen: true, cgBounds: rect)
-        let badFrames: [CGRect] = [.null, .infinite, CGRect(x: CGFloat.nan, y: 30, width: 200, height: 150),
-                                   CGRect(x: 0, y: 30, width: -200, height: 150),
-                                   CGRect(x: 0, y: 30, width: 200, height: 149), rect.offsetBy(dx: 800, dy: 0)]
-        for frame in badFrames {
-            let result = WindowPlacement.selectOrcaWindow(from: [candidate], orcaPID: 12, screens: dualScreens,
-                                                         preferredAXCGFrame: frame)
-            #expect(result?.windowID == 42 && result?.usedAccessibilityMatch == false)
-        }
-        #expect(WindowPlacement.selectOrcaWindow(from: [], orcaPID: 12, screens: dualScreens, preferredWindowID: 42) == nil)
-        #expect(WindowPlacement.selectOrcaWindow(from: [candidate], orcaPID: 12, screens: []) == nil)
+        #expect(WindowPlacement.selectOrcaWindow(from: rejected, orcaPID: 42, screens: dualScreens) == nil)
+        #expect(WindowPlacement.selectOrcaWindow(from: candidates, orcaPID: 42, screens: []) == nil)
     }
 
     // Matches real dual-display setup: primary 2560x1440 on right, secondary 1920x1080 on left at (-1920, 360).

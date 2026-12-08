@@ -89,7 +89,6 @@ struct VideoPetIntegrationTests {
             view.playPetWiggle()
             transition(true)
             #expect(view.layer?.sublayers?.allSatisfy { $0.animationKeys()?.isEmpty != false } == true)
-            #expect(app.videoDebounceTimer == nil)
             #expect(!view.isPlaybackActive && !view.isSwayActive)
             transition(false)
             try await eventually { view.isPlaybackActive }

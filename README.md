@@ -1,8 +1,19 @@
 # MikoPet (orca-pets)
 
-MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已全面收敛至**原生 HEVC-with-Alpha 透明视频引擎与内置开箱即用视频包（`Assets/VideoPack/`）**，支持零权限桌面伴随与 Orca 窗口吸附（L0）、Orca 代理状态实时联动、可选菜单栏 Token 速度监控（Antigravity / Codex / Claude Code 本机与可选远端 SSH）、可选键盘敲击节奏与辅助功能窗口增强（L1 / L2）、匿名陪伴手账、分级动作调速、无 `ffmpeg` 原生抠像入库管线，以及**不干扰真实桌宠的设置页内嵌动作预览与 macOS 官方外观切换**（早期 M1–M10 的 2D 图集与 OpenBone 演进记录保留在下方历史里程碑与 Git 历史中）。
+MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应用。当前已全面收敛至**纯 L0 零权限原生 HEVC-with-Alpha 透明视频引擎与内置开箱即用视频包（`Assets/VideoPack/`）**，支持零权限桌面伴随与 Orca 窗口吸附（L0）、Orca 代理状态实时联动、四时段轻互动与星火成长陪伴、可选菜单栏 Token 速度监控（Antigravity / Codex / Claude Code 本机与可选远端 SSH）、匿名陪伴手账、分级动作调速、无 `ffmpeg` 原生抠像入库管线，以及**不干扰真实桌宠的设置页内嵌动作预览与 macOS 官方外观切换**（早期 M1–M10 的 2D 图集、OpenBone 与历史能力演进记录保留在下方历史里程碑与 Git 历史中）。
 
 ## 已完成里程碑
+
+### 彻底移除 L1/L2 隐私模块与时间陪伴轻养成
+
+- **回归纯净 L0 零权限架构（`Sources/MikoPet/`、`Sources/MikoPetCore/`、`Scripts/`）**：
+  - 彻底删除旧键盘敲击节奏监听（`TypingRhythmEngine` / `KeyboardRhythmMonitor`）、辅助功能窗口追踪（`EnhancementControllers` / `OrcaAccessibilityTracker`）与权限申请入口（`PrivacyPermissions`）及其对应单测，同步清理设置窗口旧「隐私与增强」分栏及脚本提示；保留零权限 `CGWindowListCopyWindowInfo` Z-order 选窗与按需 `HIDIdleTime` 空房间守卫，Release 产物保持零输入监控 / 辅助功能 / 录屏权限符号。
+- **时间陪伴核心、四时段语境与菜单轻互动（`Sources/MikoPetCore/{TimeCompanion,CompanionJournal,IdleCompanionEngine,PetDirector,PetStateController,Localization}.swift`、`Sources/MikoVideoCore/{VideoDirectorEngine,VideoPackManifest,VideoSpeechBubble}.swift`、`Sources/MikoPet/{MikoPetApp,PetPreferences}.swift`）**：
+  - 扩展清单可选时段标签 `clipTimePhases` 与 4 时段双语气泡（清晨 / 白昼 / 傍晚 / 深夜），视频导演在未指定片段提示时按当前本地时段筛选并由预取逻辑统一复用；新增 `DailyRitualKind` 三时段轻互动（清晨道早安 `06:00–11:00`、午后/傍晚一起喝茶 `15:00–22:00`、深夜打气 `22:00–06:00`，午间 `11:00–15:00` 安静守候）并接入状态栏与主宠右键菜单，仅自然播完计入手账且主动共饮与自动喝茶分离记账（主动共饮免疫首口前打断闹脾气）。
+  - 摸头悬停时可从菜单发起时段互动，选中后原地停留的指针不会打断动画，后续移动仍可摸头。工作循环在跨时段后仍适用时会连贯播放。
+  - 新增纯值类型 `CompanionDayLedger`（单向向前翻页、拒绝过去日期回拨写入、与 `CompanionJournalSnapshot` 同包匿名持久化并兼容迁移旧整数键）、`CompanionProgress`（星火积分与 4 档温和头衔 `0 / 10 / 30 / 60`）与 6 枚零负罪感里程碑徽章；清空陪伴手账与清空重逢记录各自独立，零新增周期定时器。
+- **独立「陪伴」设置页、双语文案与原生探针验收（`Sources/MikoPet/SettingsView.swift`、`Sources/MikoPetCore/Localization.swift`、`Tests/MikoPetTests/LocalizationTests.swift`、`Tests/Probes/SettingsWindowProbe.swift`）**：
+  - 将 `SettingsPage.companion` 独立打造为 4 组原生 Grouped `Form` 区块：今日小结（当前时段标识 + 4 时段同行灯标、时段轻互动状态行、今日匿名计数摘要）、星火成长与里程碑（当前头衔与 `ProgressView` + 2 列 `LazyVGrid` 6 枚零负罪感徽章）、陪伴手账（含新增「时段共度」共 7 项累计统计与独立清空）、日常共生与重逢记录；同步完成中英双语全覆盖、`LocalizationTests` 扩充与 `SettingsWindowProbe` 原生窗口实跑校验，详录见 [docs/changes/remove-l1l2-and-time-companion.md](docs/changes/remove-l1l2-and-time-companion.md)。
 
 ### 定时喝水与站起合并提醒（「起来接杯水」）与 Flow 双动作入库
 
@@ -208,7 +219,7 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 ## 常用命令
 
 ```bash
-# 1. 运行严格零警告全量单测（覆盖核心仲裁、视频包解析/只读事务保护、设置内嵌动作预览与主宠隔离、macOS 外观切换、Orca 同步、L1/L2 与手账）
+# 1. 运行严格零警告全量单测（覆盖核心仲裁、时间陪伴、视频包解析/只读事务保护、设置内嵌动作预览与主宠隔离、macOS 外观切换、Orca 同步与手账）
 swift test -Xswiftc -warnings-as-errors
 
 # 2. 检查 C 运动模块零警告与 Shell 脚本语法
@@ -221,10 +232,10 @@ plutil -lint dist/MikoPet.app/Contents/Info.plist
 codesign --verify --deep --strict dist/MikoPet.app
 dist/MikoPet.app/Contents/MacOS/MikoPet --verify-video-pack dist/MikoPet.app/Contents/Resources/VideoPack
 
-# 4. （可选）一次性创建持久化本地代码签名证书（保留 L1/L2 权限跨重建不重置，不会自动改动 Keychain）
+# 4. （可选）一次性创建持久化本地代码签名证书（保留稳定签名身份跨重建不变，不会自动改动 Keychain）
 bash Scripts/setup_local_signing.sh --create
 
-# 5. 一键打包、验签、原子安装/原地更新到 /Applications/MikoPet.app 并重启（默认拒绝 ad-hoc 防冲掉授权）
+# 5. 一键打包、验签、原子安装/原地更新到 /Applications/MikoPet.app 并重启（默认拒绝 ad-hoc 防签名身份漂移）
 bash Scripts/install_app.sh
 # 如需安装到其他目录（例如 ~/Applications）或仅替换不重启：
 bash Scripts/install_app.sh --dest ~/Applications --no-launch
@@ -242,7 +253,6 @@ dist/MikoPet.app/Contents/MacOS/MikoPet --render-video-preview ~/Desktop/miko-vi
 
 ## 隐私红线
 
-- **L0 零隐私权限即可完整使用核心桌宠**：默认不启用任何辅助功能、输入监控或录屏权限（两项可选能力均默认关闭且零调用）；录屏权限全版本永不请求。
-- **绝不记录、持久化或缓存敏感对话与工具载荷**：永远不写入或缓存 `prompt`、`toolInput`、`lastAssistantMessage` 等内容；辅助功能增强绝不读取窗口标题、文本值或控件子树。
-- **可选键盘同步仅感知敲击节奏**：启用后仅通过 `.listenOnly` 事件监听感知按键触发节拍，绝不读取、记录或上报任何字符、keycode、修饰键或事件时间戳，并在安全输入（密码框等）期间自动静默停用。
+- **全版本严守纯 L0 零隐私权限底线**：永不请求、不链接、不调用任何辅助功能（AX）、输入监控（`CGEventTap`）或录屏权限，已彻底移除旧 L1/L2 相关代码。
+- **绝不记录、持久化或缓存敏感对话与工具载荷**：永远不写入或缓存 `prompt`、`toolInput`、`lastAssistantMessage` 等内容；陪伴手账与今日小结仅在本机存储日期键、匿名整数计数与时段/互动枚举，绝不存储路径、工作区名或文本内容。
 - **可选 Token 速度监控默认关闭且严格白名单只读**：默认关闭且零调用；启用后仅按嵌套 `Decodable` 白名单与只读 SQLite VFS 提取速度与轻量元数据，绝不解码或缓存对话正文、工具入参或本地文件路径，不自动创建 `~/.config/tokspeed.json`，远端 SSH 仅以 `StrictHostKeyChecking=yes` 连接已信任主机且不改写 `~/.ssh/known_hosts`，锁屏、休眠或关闭时彻底停采归零唤醒。

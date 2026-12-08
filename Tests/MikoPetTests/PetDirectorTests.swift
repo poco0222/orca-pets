@@ -88,9 +88,9 @@ struct PetDirectorTests {
         #expect(director.currentStep == nil && pet.currentAnimation == .review)
     }
 
-    @Test func mouseTypingAndBaseChangesImmediatelyClearDirectorSteps() {
+    @Test func mouseAndBaseChangesImmediatelyClearDirectorSteps() {
         let step = DirectorStep(animation: .peeking, duration: 6.5)
-        for reaction in ["click", "double click", "hover", "drag", "typing", "running", "failed", "waiting"] {
+        for reaction in ["click", "double click", "hover", "drag", "running", "failed", "waiting"] {
             var pet = PetStateController()
             pet.setIdleActivity(.sleeping)
             pet.setDirectorStep(step)
@@ -102,7 +102,6 @@ struct PetDirectorTests {
             case "double click": pet.handleDoubleClick(); expected = .jumping
             case "hover": _ = pet.handleHoverEnter(now: 1); expected = .petted
             case "drag": pet.beginDrag(); expected = .dragged
-            case "typing": pet.setTyping(true); expected = .running
             case "running": pet.setBaseState(.running); expected = .running
             case "waiting": pet.setBaseState(.waiting); expected = .waiting
             default: pet.setBaseState(.failed); expected = .failed
@@ -136,27 +135,6 @@ struct PetDirectorTests {
         #expect(director.currentStep == .init(animation: .drowsySit, duration: 6))
         #expect(director.nextDeadline(now: 13) == 19)
         #expect(director.advance(now: 19) == true && !director.hasActiveOrPendingSequence)
-    }
-
-    @Test func typingPauseUsesTapSpanAndBurstOrCountAndOnlyNaturalEnd() {
-        for (count, duration, burst, cancelled, allowed, expected) in [
-            (20, 8.0, false, false, true, true), (20, 8.001, true, false, true, false),
-            (24, 7.99, true, false, true, false), (16, 8, false, false, true, false),
-            (24, 8, true, true, true, false), (24, 8, true, false, false, false)
-        ] {
-            var director = PetDirector()
-            director.handlePresenceGreeting(.reunion, baseState: .idle, canStartIdleSequence: true, now: 0)
-            for i in 0..<count {
-                director.noteTypingTap(now: Double(i) * duration / Double(count - 1), isBurst: burst && i == 7)
-            }
-            #expect(!director.hasActiveOrPendingSequence)
-            if cancelled { director.noteTypingCancelled() }
-            director.noteTypingEndedNaturally(baseState: .idle, canStartIdleSequence: allowed, now: duration + 1.8)
-            #expect(director.currentStep == (expected ? .init(animation: .peeking, duration: 6.5) : nil))
-            director.cancelAll()
-            director.noteTypingEndedNaturally(baseState: .idle, canStartIdleSequence: true, now: 100)
-            #expect(director.activeSequence == nil)
-        }
     }
 
     @Test func processEdgesMustBeObservedAndOnlyPlayWhereVisible() {
@@ -205,29 +183,4 @@ struct PetDirectorTests {
 }
 
 extension PetDirectorTests {
-    @Test func naturalTypingPauseRequiresAContinuousFastFinalSegment() throws {
-        let shortBurst = (0...4).map { Double($0) * 0.1 }
-        let slow = (0..<16).map { Double($0) * 1.7 }
-        let shortBurstThenSlow = shortBurst + (1...5).map { 0.4 + Double($0) * 1.7 }
-        let steadyButSparse = (0...16).map { Double($0) * 0.75 }
-        let fast: [Double] = (0...34).map { (i: Int) in
-            let pairStart = Double(i / 2) * 0.5
-            return i.isMultiple(of: 2) ? pairStart : pairStart + 0.15
-        }
-        let interrupted = fast + [try #require(fast.last) + 0.81]
-        let resumed = shortBurst + fast.map { $0 + 2 }
-        let cases: [([Double], Bool)] = [(slow, false), (shortBurstThenSlow, false), (steadyButSparse, false),
-                                          (fast, true), (interrupted, false), (resumed, true)]
-        for (taps, qualifies) in cases {
-            var rhythm = TypingRhythmEngine()
-            var director = PetDirector()
-            for t in taps {
-                director.noteTypingTap(now: t, isBurst: rhythm.registerTap(now: t) == .burst)
-            }
-            let end = try #require(taps.last) + TypingRhythmEngine.defaultHoldDuration
-            #expect(rhythm.advance(now: end) == nil)
-            director.noteTypingEndedNaturally(baseState: .idle, canStartIdleSequence: true, now: end)
-            #expect(director.activeSequence == (qualifies ? .typingPausePeek : nil))
-        }
-    }
 }

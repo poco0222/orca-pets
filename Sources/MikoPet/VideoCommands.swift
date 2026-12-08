@@ -68,11 +68,13 @@ struct VideoActivityRequest: Equatable {
     let slot: VideoSlot
     var preferredClipHint: String?
     var forceOneShot = false
-    let isTypingDriven: Bool
+    let ritual: DailyRitualKind?
 
-    init(animation: PetStateName, click: VideoSlot = .clickWave, isTypingDriven: Bool = false) {
+    var expectsOneShot: Bool { forceOneShot || (!slot.loops && !slot.isRelay) }
+
+    init(animation: PetStateName, click: VideoSlot = .clickWave, ritual: DailyRitualKind? = nil) {
         self.animation = animation
-        self.isTypingDriven = isTypingDriven
+        self.ritual = ritual
         switch animation {
         case .idle, .sitting: slot = .idle
         case .running, .workIntense: slot = .working
@@ -89,7 +91,7 @@ struct VideoActivityRequest: Equatable {
         case .sneakSnack: slot = .idleVignette; preferredClipHint = "sneak-snack"
         case .peeking, .listening, .tailGrooming, .stretching:
             slot = .idle; preferredClipHint = "idle-ear-play"; forceOneShot = animation == .stretching
-        case .startled: slot = .sleeping; preferredClipHint = "sleep-end"; forceOneShot = true
+        case .startled: slot = .sleeping; forceOneShot = true
         case .remindWater: slot = .remindWater
         case .remindStand: slot = .remindStand
         }

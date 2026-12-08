@@ -19,8 +19,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let preferences: PetPreferences
     private let orcaTracker: OrcaWindowTracker
     private let orcaPoller: OrcaStatePoller
-    private let keyboardController: KeyboardSyncController
-    private let accessibilityController: AccessibilityTrackingController
     private let legacySpeedConfigURL: URL
     private let speedMonitorFactory: ((@escaping @Sendable (SpeedSnapshot) -> Void) -> SpeedMonitor)?
     private(set) var speedMonitor: SpeedMonitor?
@@ -56,6 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var stateController = PetStateController(baseState: .idle)
     private var idleEngine: IdleCompanionEngine
     private let monotonicNow: () -> TimeInterval
+    private let wallNow: () -> Date
+    private let localCalendar: () -> Calendar
     private var director = PetDirector(seed: UInt64.random(in: 1...UInt64.max))
     private var grumpiness = GrumpinessEngine()
     private var shake = DragShakeDetector()
@@ -70,8 +70,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var audioTracker = AudioActivityTracker()
     private var wasLockedOrAsleep = false
     private var pendingPresenceGreetingCheck = true
+    private var observedPresenceDay: String?
+    private var isUpdatingOrcaPollContext = false
     private var presenceHistoryClearedInSession = false
-    private var typingEngine = TypingRhythmEngine()
     private var agentTracker = OrcaAgentStateTracker(scope: .allWorkspaces)
     private var syncStatus: OrcaSyncStatus = .orcaOffline
     private var lastAppliedFailureAlertID: UInt64?
@@ -84,15 +85,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) var installedPack: ResolvedVideoPack?
     private var videoRoot: URL? { installedPack?.root }
     private var recordedDrinking = false
+    private var displayedRitualTea = false
     private let resolver: VideoPackResolver
     var userPackDirectory = URL.applicationSupportDirectory.appendingPathComponent("MikoPet/VideoPack")
     private var finishingVideoOneShot = false
-    private var preparedReturn: (target: VideoActivityRequest, engine: VideoDirectorEngine)?
+    private var preparedReturn: (target: VideoActivityRequest, phase: VideoTimePhase, engine: VideoDirectorEngine)?
     private var videoDirector: VideoDirectorEngine?
     private var videoClick = VideoSlot.clickWave
     private var lastVideoActivity: VideoActivityRequest?
-    private(set) var videoDebounceTimer: Timer?
-    private var videoDeadline: TimeInterval?
     private var hasPetVideo = false
     private var videoRequest = UUID()
     private var importingTargets: Set<String> = []
@@ -103,8 +103,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var petView: PetContentView?
     private var idleBehaviorTimer: Timer?
     private var dragPointerOrigin = CGPoint.zero
-    private var typingTimer: Timer?
-    private var typingTimerGeneration: UInt64 = 0
     private var failureDecayTimer: Timer?
 
     private var breakReminder: BreakReminderEngine
@@ -133,14 +131,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastOrcaWindowFrame: CGRect?
     private var lastOrcaWindowID: UInt32?
     private var dragStartOrcaWindowID: UInt32?
-    private var isRefreshingPlacement = false
-    private var inputMonitoringSettingsFallbackHint = false
-    private var accessibilitySettingsFallbackHint = false
     private let isSettingsWindowUnoccluded: @MainActor (NSWindow) -> Bool
 
     init(preferences: PetPreferences = PetPreferences(), orcaTracker: OrcaWindowTracker = OrcaWindowTracker(),
-         orcaPoller: OrcaStatePoller = .init(), keyboardDriver: any KeyboardTapDriver = CGEventTapKeyboardDriver(),
-         accessibilityDriver: any OrcaAccessibilityDriver = AXOrcaWindowDriver(),
+         orcaPoller: OrcaStatePoller = .init(),
          idleEngine: IdleCompanionEngine = IdleCompanionEngine(seed: UInt64.random(in: 1...UInt64.max)),
          resolver: VideoPackResolver = .init(
              bundled: Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main.resourceURL?.appendingPathComponent("VideoPack") : nil,
@@ -148,6 +142,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
              searchFrom: [URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
                           URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()]),
          monotonicNow: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         wallNow: @escaping () -> Date = Date.init,
+         localCalendar: @escaping () -> Calendar = { .autoupdatingCurrent },
          isSettingsWindowUnoccluded: @escaping @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) },
          legacySpeedConfigURL: URL = SpeedMonitorConfig.legacyTokSpeedConfigURL,
          speedMonitorFactory: ((@escaping @Sendable (SpeedSnapshot) -> Void) -> SpeedMonitor)? = nil,
@@ -158,10 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.resolver = resolver
         self.orcaTracker = orcaTracker
         self.orcaPoller = orcaPoller
-        keyboardController = KeyboardSyncController(driver: keyboardDriver, currentFrontmostPID: orcaTracker.currentFrontmostApplicationPID)
-        accessibilityController = AccessibilityTrackingController(driver: accessibilityDriver)
         self.idleEngine = idleEngine
         self.monotonicNow = monotonicNow
+        self.wallNow = wallNow
+        self.localCalendar = localCalendar
         self.isSettingsWindowUnoccluded = isSettingsWindowUnoccluded
         self.preferences = preferences
         self.legacySpeedConfigURL = legacySpeedConfigURL
@@ -175,13 +171,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         agentTracker = OrcaAgentStateTracker(scope: preferences.agentScope)
-        NotificationCenter.default.addObserver(self, selector: #selector(recordVisibleJournalDay),
+        NotificationCenter.default.addObserver(self, selector: #selector(handleCalendarDayChanged),
                                                name: .NSCalendarDayChanged, object: nil)
         setupStatusBar()
         let launchProcess = orcaTracker.currentOrcaProcessStatus()
         director.observeOrcaProcess(isRunning: launchProcess.isRunning, establishesBaseline: true)
         setupPetPanel()
-        setupEnhancements()
         setupOrcaPolling()
         setupDeviceMonitors()
         setupOrcaTracking()
@@ -209,20 +204,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastSyncedSpeedConfig = nil
         lastObservedSpeedSuspended = nil
         videoRequest = UUID()
-        stopVideoDebounce()
         settingsWindow?.closePreview()
         petView?.video?.unload()
         recordVisiblePresenceIfNeeded()
         placementSource = .hidden
         resetGrumpiness()
         resetDirector()
-        resetTypingState(syncUI: false)
         audioMonitor.stop()
         powerMonitor.stop()
         stopIdleBehaviorTimer()
         stopFailureDecayTimer()
-        keyboardController.stop()
-        accessibilityController.stop()
         orcaPoller.onEvent = nil
         orcaPoller.stop()
         orcaTracker.stopObserving()
@@ -446,7 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .tail: target = .touchTail
             case .transparent: return
             }
-            if let command = director.request(target, now: self.monotonicNow()) { video.preloadHover(command, root: root) }
+            if let command = director.request(target, timePhase: self.videoTimePhase) { video.preloadHover(command, root: root) }
         }
         view.onVideoClick = { [weak self] zone in
             guard let self else { return }
@@ -490,32 +481,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.contentView = view
         self.panel = panel
         self.petView = view
-    }
-
-    func setupEnhancements() {
-        keyboardController.onStatusChanged = { [weak self] status in
-            guard let self else { return }
-            if status != .permissionNeeded && status != .unavailable { inputMonitoringSettingsFallbackHint = false }
-            updateSettingsWindow()
-        }
-        accessibilityController.onStatusChanged = { [weak self] status in
-            guard let self else { return }
-            if status != .permissionNeeded { accessibilitySettingsFallbackHint = false }
-            updateSettingsWindow()
-        }
-        keyboardController.onTypingTap = { [weak self] in
-            self?.handleKeyboardTap()
-        }
-        keyboardController.onTypingShouldReset = { [weak self] in
-            self?.resetTypingState()
-        }
-        accessibilityController.onGeometryInvalidated = { [weak self] in
-            guard let self, !self.isRefreshingPlacement else { return }
-            self.refreshPlacementAndVisibility(
-                triggerImmediatePollIfEligible: false,
-                fromAccessibilityInvalidation: true
-            )
-        }
     }
 
     private func setupDeviceMonitors() {
@@ -622,17 +587,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         for event in agentTracker.consumeNarrativeEvents() {
             switch event {
-            case .reviewWitnessed: recordJournal { $0.recordCompletionWitnessed() }
-            case .comebackReview: recordJournal { $0.recordComebackWitnessed() }
+            case .reviewWitnessed: recordJournal(.completion)
+            case .comebackReview: recordJournal(.comeback)
             default: break
             }
             director.handleOrcaEvent(event, baseState: targetState, displayMode: preferences.displayMode,
-                                     canStartSequence: canPresentDirector, now: now)
+                                     canStartSequence: canPresentDirector(), now: now)
         }
         syncBreakReminder(orcaEnteredWorking: orcaEnteredWorking)
         let breakOverlayChanged = previousBreakOverlay != stateController.breakOverlay
         if baseChanged || isNewFailureAlert || forceSyncPresentation || breakOverlayChanged || director.currentStep != stateController.directorStep {
-            syncPresentation(resetAnimationIfSame: (isNewFailureAlert || breakOverlayChanged) && stateController.interaction == nil && !stateController.isTyping)
+            syncPresentation(resetAnimationIfSame: (isNewFailureAlert || breakOverlayChanged) && stateController.interaction == nil)
         }
         syncIdleCompanion()
     }
@@ -701,120 +666,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let executableURL = process.isRunning
             ? OrcaCLIRunner.resolveExecutableURL(runningOrcaBundleURL: process.bundleURL)
             : nil
+        isUpdatingOrcaPollContext = true
+        defer { isUpdatingOrcaPollContext = false }
         orcaPoller.update(
             context: context,
             executableURL: executableURL,
             triggerImmediateIfEligible: triggerImmediate || gainedFrontmost
         )
-    }
-
-    private func syncKeyboardController(process: OrcaProcessStatus, refreshPermission: Bool = false) {
-        let context = KeyboardSyncContext(
-            isEnabled: preferences.isKeyboardSyncEnabled,
-            isManuallyHidden: manuallyHidden,
-            isPanelVisible: placementSource.allowsRuntimeActivity,
-            isScreenLocked: orcaTracker.isScreenLocked,
-            isSystemAsleep: orcaTracker.isSystemAsleep,
-            isOrcaFrontmost: process.isRunning && process.isFrontmost && !process.isHidden,
-            orcaPID: process.pid
-        )
-        keyboardController.update(context: context, refreshPermission: refreshPermission)
-    }
-
-    func handleKeyboardTap() {
-        guard placementSource.allowsRuntimeActivity,
-              !manuallyHidden,
-              !orcaTracker.isScreenLocked,
-              !orcaTracker.isSystemAsleep
-        else {
-            return
-        }
-        let now = monotonicNow()
-        idleEngine.noteUserOrAgentActivity(now: now, context: currentIdleScheduleContext(now: now))
-        stopIdleBehaviorTimer()
-        if typingEngine.isActive, typingEngine.advance(now: now) == nil { director.noteTypingCancelled() }
-        cancelPouting()
-        let activity = typingEngine.registerTap(now: now)
-        director.noteTypingTap(now: now, isBurst: activity == .burst)
-        stopDirectorTimer()
-        stateController.setTyping(true)
-        scheduleTypingTimerIfNeeded(now: now)
-        syncPresentation(resetAnimationIfSame: false)
-    }
-
-    private func scheduleTypingTimerIfNeeded(now: TimeInterval) {
-        stopTypingTimer()
-        guard isPanelVisible,
-              let deadline = typingEngine.nextDeadline(now: now)
-        else {
-            return
-        }
-
-        typingTimerGeneration &+= 1
-        let generation = typingTimerGeneration
-        let interval = max(0.01, deadline - now)
-        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.handleTypingTimerFired(generation: generation)
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        typingTimer = timer
-    }
-
-    private func stopTypingTimer() {
-        typingTimerGeneration &+= 1
-        typingTimer?.invalidate()
-        typingTimer = nil
-    }
-
-    private func handleTypingTimerFired(generation: UInt64) {
-        guard generation == typingTimerGeneration else { return }
-        typingTimer = nil
-        let now = monotonicNow()
-        let activity = typingEngine.advance(now: now)
-        stateController.setTyping(activity != nil)
-        if activity != nil {
-            scheduleTypingTimerIfNeeded(now: now)
-        } else {
-            finishNaturalTyping(now: now)
-        }
-        syncPresentation(resetAnimationIfSame: false)
-        if activity == nil { syncIdleCompanion() }
-    }
-
-    private func advanceTypingStateIfNeeded() {
-        guard typingEngine.isActive else { return }
-        let now = monotonicNow()
-        let activity = typingEngine.advance(now: now)
-        stateController.setTyping(activity != nil)
-        if activity == nil {
-            finishNaturalTyping(now: now)
-            stopTypingTimer()
-        } else if typingTimer == nil {
-            scheduleTypingTimerIfNeeded(now: now)
-        }
-    }
-
-    private func finishNaturalTyping(now: TimeInterval) {
-        // Focus, permission or Secure Input can change between the final tap and its deadline.
-        if keyboardController.status == .active { keyboardController.refreshPermissionStatus() }
-        director.noteTypingEndedNaturally(baseState: stateController.baseState,
-            canStartIdleSequence: canRunIdleCompanion && keyboardController.status == .active, now: now)
-        syncBreakReminder()
-    }
-
-    private func resetTypingState(syncUI: Bool = true) {
-        stopTypingTimer()
-        director.noteTypingCancelled()
-        typingEngine.reset()
-        let wasTyping = stateController.isTyping
-        stateController.cancelTyping()
-        if syncUI && wasTyping {
-            syncPresentation(resetAnimationIfSame: false)
-            syncIdleCompanion()
-            syncBreakReminder()
-        }
     }
 
     // MARK: - Animation & State Sync
@@ -823,6 +681,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let changedStep = director.currentStep != stateController.directorStep
         if changedStep { stateController.setDirectorStep(director.currentStep) }
         let restart = resetAnimationIfSame || (changedStep && stateController.directorStep != nil)
+        recordJournal(.presence)
         grumpiness.noteSleeping(stateController.isSleeping, now: monotonicNow())
         if let previous = settingsWindow?.model.snapshot,
            previous.displayedState != stateController.currentAnimation || previous.baseState != stateController.baseState {
@@ -835,24 +694,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func renderCurrentFrame() {
         guard isPanelShown, let video = petView?.video, let videoRoot else { return }
-        video.setVisible(true)
+        syncVideoSpeech()
         video.setDragHeld(stateController.isDragging)
         guard !finishingVideoOneShot else { return }
-        let activity = videoActivity(for: stateController)
+        let activity = videoActivity(for: stateController, ritual: director.activeRitual)
         if lastVideoActivity != activity {
+            let ritualChanged = lastVideoActivity?.ritual != activity.ritual
             lastVideoActivity = activity
             preparedReturn = nil
-            if let command = videoDirector?.request(activity.slot, interrupt: stateController.isDragging, restart: true,
-                preferredClipHint: activity.preferredClipHint, forceOneShot: activity.forceOneShot,
-                isTypingDriven: activity.isTypingDriven, now: monotonicNow()) {
+            if let command = videoDirector?.request(activity.slot, interrupt: stateController.isDragging || ritualChanged, restart: true,
+                preferredClipHint: activity.preferredClipHint, forceOneShot: activity.forceOneShot, timePhase: videoTimePhase) {
                 video.play(command, root: videoRoot)
+                settleMissingOneShot(command, requested: activity)
             }
         }
-        syncVideoDebounce()
+        video.setVisible(true)
         video.prepareSuccessor()
     }
 
-    private func finishPresentation(now: TimeInterval, finishingDirectorStep: Bool) -> Bool {
+    private func settleMissingOneShot(_ command: VideoPlaybackCommand, requested activity: VideoActivityRequest) {
+        guard command.reason == .idle, command.shouldLoop, activity.expectsOneShot,
+              lastVideoActivity == activity else { return }
+        _ = finishPresentation(now: monotonicNow(), naturally: false)
+    }
+
+    private func finishPresentation(now: TimeInterval, naturally: Bool = true) -> Bool {
+        let finishingDirectorStep = stateController.directorStep != nil
+        let completedRitual = naturally && finishingDirectorStep && canRunIdleCompanion ? director.activeRitual : nil
         let finishedStartled = stateController.interaction == .wakingStartled
         let finishedOneShotIdle = (stateController.interaction == nil && stateController.idleActivity?.isOneShot == true)
         if stateController.handleAnimationFinished() {
@@ -860,11 +728,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 retreatBreakPeekIfNeeded()
                 return true
             }
-            if finishingDirectorStep { director.noteCurrentStepFinished(now: now) }
+            if finishingDirectorStep, director.noteCurrentStepFinished(now: now), let completedRitual {
+                recordJournal(.ritual(completedRitual))
+            }
             if finishedOneShotIdle {
                 idleEngine.noteOneShotActivityFinished(now: now, context: currentIdleScheduleContext(now: now))
             }
-            advanceTypingStateIfNeeded()
             activatePendingPouting()
             syncPresentation(resetAnimationIfSame: false)
             petView?.refreshHeadHover()
@@ -881,14 +750,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Autonomous Idle Companion
 
-    private var canRunIdleCompanion: Bool { canPresentDirector && stateController.baseState == .idle }
+    private var canRunIdleCompanion: Bool { canPresentDirector() && stateController.baseState == .idle }
 
-    private var canPresentDirector: Bool {
-        canPresentLiveActivity && stateController.interaction == nil && !stateController.isTyping && !stateController.isPouting
+    private func canPresentDirector(allowingHover: Bool = false) -> Bool {
+        let interaction = stateController.interaction
+        return canPresentLiveActivity && (interaction == nil || (allowingHover && interaction == .hovering))
+            && !stateController.isPouting
+            && stateController.breakOverlay == nil && breakReminder.activePrompt == nil
     }
 
     private func currentIdleScheduleContext(now: TimeInterval) -> IdleScheduleContext {
-        return .current(isLowPower: powerTracker.current.isLowBattery,
+        return .current(date: wallNow(), calendar: localCalendar(), isLowPower: powerTracker.current.isLowBattery,
                         isSustainedAudioActive: audioTracker.isSustainedActive(now: now))
     }
 
@@ -912,6 +784,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func syncDirector(now: TimeInterval, context: IdleScheduleContext) {
+        if !canPresentDirector() { director.cancelAll() }
         if directorWasEngaged && !director.hasActiveOrPendingSequence {
             idleEngine.noteUserOrAgentActivity(now: now, context: context)
         }
@@ -919,7 +792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if director.currentStep != stateController.directorStep {
             syncPresentation(resetAnimationIfSame: false)
         }
-        let deadline = canPresentDirector ? director.nextDeadline(now: now) : nil
+        let deadline = canPresentDirector() ? director.nextDeadline(now: now) : nil
         guard directorDeadline != deadline else { return }
         stopDirectorTimer()
         guard let deadline else { return }
@@ -937,6 +810,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func syncIdleCompanion(advanceNow: Bool = false) {
+        evaluatePendingPresenceGreeting()
         let now = monotonicNow()
         let context = currentIdleScheduleContext(now: now)
         syncDirector(now: now, context: context)
@@ -953,6 +827,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if advanceNow { recordJournal(.presence) }
         if advanceNow || idleEngine.nextDeadline(now: now, context: context) == nil && stateController.idleActivity == nil {
             let activity = idleEngine.advance(now: now, displayMode: preferences.displayMode, context: context)
             if stateController.idleActivity != activity {
@@ -990,7 +865,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stopIdleBehaviorTimer()
         noteIdleActivityAnchor()
         director.cancelAll()
-        director.noteTypingCancelled()
         stateController.clearDirectorStep()
         stopDirectorTimer()
     }
@@ -1021,7 +895,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard stateController.handleHoverEnter(now: monotonicNow()) else { return }
         petView?.video?.playPetWiggle()
-        recordJournal { $0.recordHeadPat() }
+        recordJournal(.headPat)
         interruptCompanionForMouse()
         syncPresentation(resetAnimationIfSame: true)
     }
@@ -1036,7 +910,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 retreatBreakPeekIfNeeded()
                 return
             }
-            advanceTypingStateIfNeeded()
             activatePendingPouting()
             syncPresentation(resetAnimationIfSame: false)
             syncIdleCompanion()
@@ -1044,7 +917,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleDragBegan(deltaX: Double, grip: CGPoint, cursorX: Double) {
-        stopVideoDebounce()
         petView?.video?.beginDrag(at: grip)
         grumpiness.beginDrag()
         stateController.setPouting(false)
@@ -1139,25 +1011,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !manuallyHidden && !lockedOrAsleep {
                 resolution = precomputedDockResolution?.resolution ?? orcaTracker.currentOrcaResolution(
                     for: process,
-                    screens: screens,
-                    preferredAXCGFrame: accessibilityController.cachedAXCGFrame,
-                    preferredWindowID: accessibilityController.trackedWindowID
+                    screens: screens
                 )
-                if let pid = process.pid {
-                    accessibilityController.recordMatchedWindowID(
-                        resolution.selectedWindow?.usedAccessibilityMatch == true
-                            ? resolution.selectedWindow?.windowID
-                            : nil,
-                        forPID: pid
-                    )
-                }
             } else {
                 resolution = .notRunning
             }
 
             let freshWindow = resolution.selectedWindow
-            let targetUnchanged = freshWindow != nil &&
-                (startedWindowID == nil || freshWindow?.windowID == startedWindowID)
+            let targetUnchanged = startedWindowID != nil && freshWindow?.windowID == startedWindowID
 
             lastOrcaWindowFrame = freshWindow?.appKitFrame
             lastOrcaWindowID = freshWindow?.windowID
@@ -1195,7 +1056,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             retreatBreakPeekIfNeeded()
             return
         }
-        advanceTypingStateIfNeeded()
         activatePendingPouting()
         syncPresentation(resetAnimationIfSame: false)
         syncBreakReminder()
@@ -1206,19 +1066,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var preFirstSip: Bool {
-        guard let media = petView?.video?.displayedMedia, media.slot == .idleVignette else { return false }
+        guard !displayedRitualTea, director.activeRitual != .afternoonTea,
+              let media = petView?.video?.displayedMedia, media.slot == .idleVignette else { return false }
         return installedPack?.manifest.isBeforeFirstSip(clip: media.path, seconds: media.seconds) == true
     }
 
     private func noteRoughInterruption(dragging: Bool, shook: Bool = false) {
         grumpiness.noteInterruption(preFirstSip: preFirstSip, shook: shook,
-            dragging: dragging, eligible: canPresentLiveActivity && stateController.baseState == .idle && !stateController.isTyping,
+            dragging: dragging, eligible: canPresentLiveActivity && stateController.baseState == .idle,
             now: monotonicNow())
     }
 
     private func activatePendingPouting() {
         if grumpiness.activatePendingPoutingIfEligible(baseState: stateController.baseState,
-            interaction: stateController.interaction, isTyping: stateController.isTyping,
+            interaction: stateController.interaction,
             canPresent: canPresentLiveActivity, now: monotonicNow()) {
             director.cancelAll()
             stopDirectorTimer()
@@ -1258,7 +1119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let outcome = self.grumpiness.advance(now: now) {
                     self.stateController.setPouting(false)
                     if outcome == .soothed, self.stateController.handleHoverEnter(now: now) {
-                        self.recordJournal { $0.recordHeadPat() }
+                        self.recordJournal(.headPat)
                     }
                     self.noteIdleActivityAnchor()
                     self.syncPresentation(resetAnimationIfSame: false)
@@ -1275,8 +1136,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func refreshPlacementAndVisibility(
         triggerImmediatePollIfEligible: Bool = false,
-        fromAccessibilityInvalidation: Bool = false,
-        refreshPermissions: Bool = false,
         spaceChanged: Bool = false,
         precomputedDockResolution: DockResolution? = nil
     ) {
@@ -1292,13 +1151,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             syncBreakReminder()
         }
         guard let panel else { return }
-        isRefreshingPlacement = true
-        defer { isRefreshingPlacement = false }
 
         if spaceChanged {
             lastOrcaWindowFrame = nil
             lastOrcaWindowID = nil
-            accessibilityController.noteSpaceChanged()
         }
 
         let mode = preferences.displayMode
@@ -1330,19 +1186,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lastOrcaWindowID = nil
         }
 
-        let axContext = AccessibilityTrackingContext(
-            displayMode: mode,
-            isEnabled: preferences.isAccessibilityTrackingEnabled,
-            isManuallyHidden: manuallyHidden,
-            isScreenLocked: orcaTracker.isScreenLocked,
-            isSystemAsleep: orcaTracker.isSystemAsleep,
-            isOrcaRunning: process.isRunning,
-            isOrcaFrontmost: process.isFrontmost,
-            isOrcaHidden: process.isHidden,
-            orcaPID: process.pid
-        )
-        accessibilityController.update(context: axContext, refreshPermission: refreshPermissions)
-
         let shouldPollGeometry = (mode == .dockToOrca) &&
             !manuallyHidden &&
             !lockedOrAsleep &&
@@ -1357,18 +1200,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if mode == .dockToOrca && !manuallyHidden && !lockedOrAsleep {
             let resolution = precomputedDockResolution?.resolution ?? orcaTracker.currentOrcaResolution(
                 for: process,
-                screens: screens,
-                preferredAXCGFrame: accessibilityController.cachedAXCGFrame,
-                preferredWindowID: accessibilityController.trackedWindowID
+                screens: screens
             )
             snapshot = resolution.snapshot
             selectedWindow = resolution.selectedWindow
-            if precomputedDockResolution == nil, let pid = process.pid {
-                accessibilityController.recordMatchedWindowID(
-                    selectedWindow?.usedAccessibilityMatch == true ? selectedWindow?.windowID : nil,
-                    forPID: pid
-                )
-            }
         } else {
             snapshot = .notRunning
             selectedWindow = nil
@@ -1388,10 +1223,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             !lockedOrAsleep &&
             (mode == .alwaysOnDesktop || (snapshot.isRunning && snapshot.isFrontmost && !snapshot.isHidden && snapshot.frontmostWindowFrame != nil))
         {
-            syncKeyboardController(process: process, refreshPermission: refreshPermissions)
             syncOrcaPoller(
                 process: process,
-                triggerImmediate: !fromAccessibilityInvalidation && triggerImmediatePollIfEligible
+                triggerImmediate: triggerImmediatePollIfEligible
             )
             return
         }
@@ -1426,7 +1260,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let targetFrame = decision.frame {
             if panel.frame != targetFrame { panel.setFrame(targetFrame, display: true) }
             if previousSource == .hidden {
-                recordVisibleJournalDay()
                 if !isPeekingForBreak && !isPeekingCheerPending {
                     panel.orderFrontRegardless()
                 }
@@ -1435,6 +1268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 breakPeekFrame = nil
                 renderCurrentFrame()
             }
+            if previousSource != .normal { recordJournal(.presence) }
         } else if shouldMaintainPeek {
             if previousSource != .hidden {
                 resetPanelActivities(preserveBreakOverlay: true)
@@ -1444,21 +1278,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             hidePanel()
         }
 
-        syncKeyboardController(process: process, refreshPermission: refreshPermissions)
         syncOrcaPoller(
             process: process,
-            triggerImmediate: !fromAccessibilityInvalidation && triggerImmediatePollIfEligible
+            triggerImmediate: triggerImmediatePollIfEligible
         )
-        if canPresentLiveActivity && pendingPresenceGreetingCheck {
-            pendingPresenceGreetingCheck = false
-            presenceHistoryClearedInSession = false
-            let wallNow = Date()
-            let greeting = PresenceGreetingEvaluator.evaluate(lastVisibleTimestamp: preferences.lastVisibleTimestamp,
-                lastVisibleDayKey: preferences.lastVisibleDate, now: wallNow)
-            preferences.recordVisiblePresence(at: wallNow)
-            director.handlePresenceGreeting(greeting, baseState: stateController.baseState,
-                canStartIdleSequence: canRunIdleCompanion, now: monotonicNow())
-        }
         if processEdge {
             director.noteOrcaProcessEdge(isRunning: process.isRunning, wasSleeping: wasSleeping, displayMode: mode,
                 baseState: stateController.baseState, canStartIdleSequence: canRunIdleCompanion, now: monotonicNow())
@@ -1472,19 +1295,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if previousSource != placementSource { updateSettingsWindow() }
     }
 
-    @objc private func recordVisibleJournalDay() {
-        recordJournal { $0.recordVisibleDay(at: Date()) }
-    }
-
-    private func recordJournal(_ update: (inout CompanionJournalSnapshot) -> Void) {
-        guard canPresentLiveActivity else { return }
-        preferences.recordJournal(update)
+    @objc func handleCalendarDayChanged() {
+        updateObservedPresenceDay(at: wallNow(), calendar: localCalendar())
+        recordJournal(.presence)
+        syncIdleCompanion()
+        syncVideoSpeech()
         updateSettingsWindow()
     }
 
+    private func updateObservedPresenceDay(at date: Date, calendar: Calendar) {
+        let day = PresenceGreetingEvaluator.localDayKey(for: date, calendar: calendar)
+        if day != observedPresenceDay {
+            observedPresenceDay = day
+            pendingPresenceGreetingCheck = true
+        }
+    }
+
+    private var isOrcaPresenceKnown: Bool {
+        !isUpdatingOrcaPollContext && syncStatus != .reconnecting
+    }
+
+    private func evaluatePendingPresenceGreeting() {
+        let date = wallNow(), calendar = localCalendar()
+        updateObservedPresenceDay(at: date, calendar: calendar)
+        guard pendingPresenceGreetingCheck, canRunIdleCompanion, isOrcaPresenceKnown, director.activeRitual == nil else { return }
+        pendingPresenceGreetingCheck = false
+        presenceHistoryClearedInSession = false
+        let greeting = PresenceGreetingEvaluator.evaluate(lastVisibleTimestamp: preferences.lastVisibleTimestamp,
+            lastVisibleDayKey: preferences.lastVisibleDate, now: date, calendar: calendar)
+        preferences.recordVisiblePresence(at: date, calendar: calendar)
+        director.handlePresenceGreeting(greeting, baseState: stateController.baseState,
+            canStartIdleSequence: true, now: monotonicNow())
+    }
+
+    private func recordJournal(_ event: CompanionJournalEvent) {
+        let visible = canPresentLiveActivity
+        guard visible || event == .confirmedBreak else { return }
+        let date = wallNow(), calendar = localCalendar()
+        let changed = preferences.recordJournal { $0.record(event, at: date, calendar: calendar, isVisible: visible) }
+        if changed { updateSettingsWindow() }
+    }
+
     private func recordVisiblePresenceIfNeeded() {
-        if placementSource.allowsRuntimeActivity && !presenceHistoryClearedInSession {
-            preferences.recordVisiblePresence(at: Date())
+        let date = wallNow(), calendar = localCalendar()
+        updateObservedPresenceDay(at: date, calendar: calendar)
+        if placementSource.allowsRuntimeActivity && !presenceHistoryClearedInSession && !pendingPresenceGreetingCheck {
+            preferences.recordVisiblePresence(at: date, calendar: calendar)
         }
     }
 
@@ -1493,7 +1349,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         resetDirector()
         stopIdleBehaviorTimer()
         idleEngine.reset()
-        resetTypingState(syncUI: false)
         petView?.cancelActiveDrag()
         dragStartOrcaWindowID = nil
         stateController.cancelIdleActivity()
@@ -1507,10 +1362,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isPeekingForBreak = false
         isPeekingCheerPending = false
         breakPeekFrame = nil
-        stopVideoDebounce()
-        petView?.video?.setVisible(false)
+        if lastVideoActivity?.ritual != nil {
+            petView?.video?.unload()
+            lastVideoActivity = nil
+            preparedReturn = nil
+        } else {
+            petView?.video?.setVisible(false)
+        }
         resetPanelActivities()
         recordedDrinking = false
+        displayedRitualTea = false
         panel?.orderOut(nil)
     }
 
@@ -1524,7 +1385,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidResignActive(_ notification: Notification) { settingsWindow?.focusChanged() }
 
     private func makeSettingsSnapshot() -> SettingsSnapshot {
-        SettingsSnapshot(strings: currentStrings, appearance: preferences.appAppearance, language: preferences.language, mode: preferences.displayMode,
+        let date = wallNow(), calendar = localCalendar()
+        let journal = preferences.companionJournal
+        return SettingsSnapshot(strings: currentStrings, appearance: preferences.appAppearance, language: preferences.language, mode: preferences.displayMode,
                          size: preferences.sizePreset, manuallyHidden: manuallyHidden,
                          scope: preferences.agentScope,
                          syncPaused: preferences.isOrcaSyncPaused, syncStatus: syncStatus,
@@ -1534,11 +1397,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          packSource: installedPack?.source, packError: assetErrorDescription,
                          canRestore: preferences.videoPackPath != nil || launchVideoPack != nil,
                          tempo: preferences.videoPlaybackTempo, bubbles: preferences.showsSpeechBubble,
-                         keyboardEnabled: preferences.isKeyboardSyncEnabled,
-                         keyboardStatus: keyboardController.status, keyboardPathHint: inputMonitoringSettingsFallbackHint,
-                         axEnabled: preferences.isAccessibilityTrackingEnabled, axStatus: accessibilityController.status,
-                         axPathHint: accessibilitySettingsFallbackHint, audioHintEnabled: preferences.isAudioHintEnabled,
-                         hasGreetingHistory: preferences.hasGreetingHistory, journal: preferences.companionJournal,
+                         audioHintEnabled: preferences.isAudioHintEnabled,
+                         hasGreetingHistory: preferences.hasGreetingHistory, journal: journal,
+                         dayLedger: journal.dayLedger.resolved(for: date, calendar: calendar),
+                         progress: .init(journal: journal),
+                         timePhase: IdleScheduleContext(date: date, calendar: calendar).phase,
+                         availableRitual: DailyRitualEvaluator.availableRitual(at: date, calendar: calendar),
                          speedEnabled: preferences.isSpeedMonitorEnabled, speedSuspended: isSpeedSuspended,
                          speedConfig: preferences.speedMonitorConfig, speedSnapshot: speedSnapshot,
                          speedImportFeedback: speedImportFeedback,
@@ -1564,8 +1428,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                                   screen: screen, previousFrame: lastSettingsFrame,
                                                   isWindowUnoccluded: isSettingsWindowUnoccluded)
         controller.onFocus = { [weak self] in
-            self?.keyboardController.refreshPermissionStatus()
-            self?.accessibilityController.refreshPermissionStatus()
             self?.updateSettingsWindow()
         }
         controller.onPageChanged = { [weak self] in
@@ -1663,6 +1525,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appendMikoMenuItems(to: menu, isStatusMenu: false)
     }
 
+    private var availableMenuRitual: DailyRitualKind? {
+        guard canPresentDirector(allowingHover: true), stateController.baseState == .idle,
+              isOrcaPresenceKnown, director.activeRitual == nil,
+              let ritual = DailyRitualEvaluator.availableRitual(at: wallNow(), calendar: localCalendar()),
+              let manifest = installedPack?.manifest, var engine = videoDirector else { return nil }
+        let request = VideoActivityRequest(animation: ritual.animation, ritual: ritual)
+        guard manifest.slots.oneShots[request.slot.rawValue]?.isEmpty == false else { return nil }
+        let command = engine.request(request.slot, interrupt: true,
+                                     preferredClipHint: request.preferredClipHint, timePhase: videoTimePhase)
+        return command?.reason == request.slot ? ritual : nil
+    }
+
+    @objc private func performDailyRitual(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let ritual = DailyRitualKind(rawValue: raw),
+              availableMenuRitual == ritual,
+              !preferences.companionDayLedger.resolved(for: wallNow(), calendar: localCalendar()).completedRituals.contains(ritual)
+        else { return }
+        stateController.handleHoverExit()
+        petView?.suppressHeadHoverUntilPointerMoves()
+        noteIdleActivityAnchor()
+        director.startDailyRitual(ritual, now: monotonicNow())
+        syncPresentation(resetAnimationIfSame: true)
+        syncIdleCompanion()
+    }
+
     private func appendMikoMenuItems(to menu: NSMenu, isStatusMenu: Bool) {
         let strings = currentStrings
         if breakReminder.isPromptOrBadgeActive {
@@ -1683,6 +1570,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let sync = strings.syncStatusTitle(syncStatus, isPaused: preferences.isOrcaSyncPaused)
             let title = strings.headerTitle(state: stateController.baseState, syncStatus: sync, displayMode: preferences.displayMode)
             menu.addItem(withTitle: title, action: nil, keyEquivalent: "").isEnabled = false
+        }
+        if let ritual = availableMenuRitual {
+            let completed = preferences.companionDayLedger.resolved(for: wallNow(), calendar: localCalendar())
+                .completedRituals.contains(ritual)
+            if completed {
+                menu.addItem(withTitle: strings.ritualTitle(ritual, completed: true), action: nil, keyEquivalent: "").isEnabled = false
+            } else {
+                let item = commandItem(strings.ritualTitle(ritual), #selector(performDailyRitual(_:)))
+                item.representedObject = ritual.rawValue
+                menu.addItem(item)
+            }
         }
         let settings = commandItem(strings[.openSettings], #selector(openSettings(_:)), key: ",")
         settings.representedObject = isStatusMenu ? statusItem?.button?.window?.screen : panel?.screen
@@ -1713,6 +1611,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             reconcileBreakPresentationAfterPlacementChange()
         case let .language(language):
             preferences.language = language
+            syncVideoSpeech()
             installApplicationCommands()
             reconcileBreakPresentationAfterPlacementChange()
             renderStatusItemButton()
@@ -1728,23 +1627,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         case let .scope(scope): setAgentScope(scope)
         case let .sync(enabled): if enabled == preferences.isOrcaSyncPaused { toggleOrcaSyncPaused() }
-        case let .keyboard(enabled): if enabled != preferences.isKeyboardSyncEnabled { toggleKeyboardSync() }
-        case let .accessibility(enabled): if enabled != preferences.isAccessibilityTrackingEnabled { toggleAccessibilityTracking() }
         case let .audioHint(enabled):
             preferences.isAudioHintEnabled = enabled
             syncAudioMonitor()
         case let .recordJournal(enabled):
             preferences.isCompanionJournalEnabled = enabled
-            if enabled { recordVisibleJournalDay() }
+            if enabled { recordJournal(.presence) }
         case .clearJournal: preferences.clearCompanionJournal()
         case .clearGreetingHistory: clearGreetingHistory()
-        case .requestKeyboard: keyboardController.requestPermissionAndRefresh()
-        case .requestAX: accessibilityController.requestPermissionAndRefresh()
-        case .keyboardSettings: inputMonitoringSettingsFallbackHint = !PrivacyPermissions.openInputMonitoringSettings()
-        case .axSettings: accessibilitySettingsFallbackHint = !PrivacyPermissions.openAccessibilitySettings()
-        case .checkKeyboard: keyboardController.refreshPermissionStatus()
-        case .checkAX: accessibilityController.refreshPermissionStatus()
-        case .retryKeyboard: keyboardController.retryAfterUnavailable()
         case let .preview(item):
             if let pack = installedPack { settingsWindow?.showPreview(item, pack: pack, suspended: orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep) }
         case .choosePack: chooseVideoPack()
@@ -1890,18 +1780,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let suspended = isBreakReminderSuspended
         let isBlocking = stateController.baseState == .waiting || stateController.baseState.isFailureAlert
         let isDragging = stateController.isDragging
-        let isTyping = stateController.isTyping
         let isWorking = stateController.baseState.isSeatedWork
 
-        let typingCapHit: Bool
-        if case let .deferred(maxDeadline) = breakReminder.phase {
-            typingCapHit = !isTyping || (maxDeadline.map { now >= $0 } ?? false)
-        } else {
-            typingCapHit = !isTyping
-        }
-
         var idleSeconds: TimeInterval?
-        if !suspended, !isBlocking, !isDragging, typingCapHit,
+        if !suspended, !isBlocking, !isDragging,
            breakReminder.shouldQueryIdleTime(now: now, orcaEnteredWorking: orcaEnteredWorking) {
             idleSeconds = readSystemIdleSeconds()
         }
@@ -1910,7 +1792,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             isSuspended: suspended,
             isOrcaWorking: isWorking,
             isOrcaBlockingAlert: isBlocking,
-            isUserTyping: isTyping,
             isDraggingPet: isDragging,
             systemIdleSeconds: idleSeconds
         )
@@ -1954,7 +1835,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleBreakReminderEffect(_ effect: BreakReminderEffect, now: TimeInterval, reconcileIfUnchanged: Bool) {
-        defer { renderStatusItemButton() }
+        defer {
+            if effect != .none { syncIdleCompanion() }
+            renderStatusItemButton()
+        }
         switch effect {
         case .none:
             if reconcileIfUnchanged {
@@ -1980,8 +1864,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             lastHandledBreakBeckon = nil
             hideBreakReminderPanel()
             if recordJournal {
-                preferences.recordJournal { $0.recordBreakTaken() }
-                updateSettingsWindow()
+                self.recordJournal(.confirmedBreak)
             }
             let hasRestoredRealPrompt = breakReminder.activePrompt != nil
             if (isPanelVisible || isPeekingForBreak) && installedPack != nil && petView?.video != nil {
@@ -2145,10 +2028,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             idleEngine.noteUserOrAgentActivity(now: now, context: currentIdleScheduleContext(now: now))
         }
         stateController.cancelIdleActivity()
-        if stateController.directorStep?.duration == nil {
-            director.noteCurrentStepFinished(now: monotonicNow())
-            stateController.clearDirectorStep()
-        }
+        director.cancelAll()
+        stopDirectorTimer()
+        stateController.clearDirectorStep()
     }
 
     private func ensureBreakReminderPanel(for prompt: BreakPromptState) -> BreakReminderPanel {
@@ -2211,7 +2093,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !isPanelVisible && (wasPeeking || panel?.isVisible == true || petView?.video?.isPlaybackActive == true || (petView?.video?.slotCount ?? 0) > 0) {
             lastVideoActivity = nil
             preparedReturn = nil
-            stopVideoDebounce()
             petView?.video?.unload()
             resetPanelActivities()
             recordedDrinking = false
@@ -2292,76 +2173,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshPlacementAndVisibility()
     }
 
-    private func toggleKeyboardSync() {
-        preferences.isKeyboardSyncEnabled.toggle()
-        inputMonitoringSettingsFallbackHint = false
-        if !preferences.isKeyboardSyncEnabled {
-            resetTypingState()
-            refreshPlacementAndVisibility()
-            return
-        }
-        refreshPlacementAndVisibility()
-        if keyboardController.status == .permissionNeeded {
-            keyboardController.requestPermissionAndRefresh()
-        }
+    private var videoTimePhase: VideoTimePhase {
+        let phase = IdleScheduleContext(date: wallNow(), calendar: localCalendar()).phase
+        return VideoTimePhase(rawValue: phase.rawValue) ?? .daytime
     }
 
-    private func toggleAccessibilityTracking() {
-        preferences.isAccessibilityTrackingEnabled.toggle()
-        accessibilitySettingsFallbackHint = false
-        refreshPlacementAndVisibility()
-        if preferences.isAccessibilityTrackingEnabled && accessibilityController.status == .permissionNeeded {
-            accessibilityController.requestPermissionAndRefresh()
-        }
+    private func syncVideoSpeech() {
+        petView?.video?.speechLanguage = currentStrings.language == .zhHans ? .zhHans : .en
+        petView?.video?.timePhase = videoTimePhase
     }
 
-    private func videoActivity(for state: PetStateController) -> VideoActivityRequest {
+    private func videoActivity(for state: PetStateController, ritual: DailyRitualKind?) -> VideoActivityRequest {
         .init(animation: state.currentAnimation, click: state.interaction == .clicking ? videoClick : .clickWave,
-              isTypingDriven: state.interaction == nil && state.isTyping && !state.baseState.isSeatedWork)
+              ritual: state.directorStep == nil ? nil : ritual)
     }
 
-    private func stopVideoDebounce() {
-        videoDebounceTimer?.invalidate(); videoDebounceTimer = nil; videoDeadline = nil
-    }
-
-    private func syncVideoDebounce() {
-        let now = monotonicNow()
-        guard isPanelShown, !stateController.isDragging, let deadline = videoDirector?.nextDeadline(now: now) else {
-            stopVideoDebounce()
-            return
-        }
-        guard deadline != videoDeadline else { return }
-        stopVideoDebounce()
-        videoDeadline = deadline
-        let timer = Timer(timeInterval: max(0.001, deadline-now), repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.videoDeadline == deadline else { return }
-                self.stopVideoDebounce()
-                if let command = self.videoDirector?.advance(now: self.monotonicNow()), let root = self.videoRoot {
-                    self.petView?.video?.play(command, root: root)
-                }
-                self.syncVideoDebounce()
-            }
-        }
-        videoDebounceTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
-    }
-
-    private func oneShotReturn(after state: PetStateController, advanced: Bool) -> VideoDirectorEngine? {
-        let activity = videoActivity(for: state)
+    private func oneShotReturn(after state: PetStateController, ritual: DailyRitualKind?, advanced: Bool) -> VideoDirectorEngine? {
+        let activity = videoActivity(for: state, ritual: ritual)
+        let phase = videoTimePhase
         let target = advanced || activity.slot != videoDirector?.command?.reason ? activity : .init(animation: .idle)
-        if let preparedReturn, preparedReturn.target == target { return preparedReturn.engine }
+        if let preparedReturn, preparedReturn.target == target, preparedReturn.phase == phase { return preparedReturn.engine }
         guard var next = videoDirector, next.finished(returningTo: target.slot, preferredClipHint: target.preferredClipHint,
-            forceOneShot: target.forceOneShot, isTypingDriven: target.isTypingDriven, now: monotonicNow()) != nil else { return nil }
-        preparedReturn = (target, next)
+            forceOneShot: target.forceOneShot, timePhase: phase) != nil else { return nil }
+        preparedReturn = (target, phase, next)
         return next
     }
 
     private func previewVideoSuccessor() -> VideoPlaybackCommand? {
         if isPeekingCheerPending && stateController.breakOverlay == .celebrate { return nil }
         guard var next = videoDirector else { return nil }
-        if next.command?.shouldLoop == true { return next.peekNextLoopCommand(now: monotonicNow()) }
-        guard next.isPlayingOneShot else { return next.finished(now: monotonicNow()) }
+        if next.command?.shouldLoop == true { return next.peekNextLoopCommand() }
+        guard next.isPlayingOneShot else { return next.finished() }
         var state = stateController, sequence = director
         let finishingStep = state.directorStep != nil
         let advanced = state.handleAnimationFinished()
@@ -2369,22 +2211,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sequence.noteCurrentStepFinished(now: monotonicNow())
             state.setDirectorStep(sequence.currentStep)
         }
-        return oneShotReturn(after: state, advanced: advanced)?.command
+        return oneShotReturn(after: state, ritual: sequence.activeRitual, advanced: advanced)?.command
     }
 
     func installVideo(_ root: URL, manifest: VideoPackManifest, persist: Bool, source: VideoPackSource = .customExternal, diagnostic: String? = nil) {
         guard let petView else { return }
-        stopVideoDebounce()
+        if director.activeRitual != nil { resetDirector() }
+        displayedRitualTea = false
         hasPetVideo = manifest.slots.relays["petted"]?.isEmpty == false
         let video = VideoPetView(frame: petView.bounds)
         video.hitZones = manifest.hitZones
         video.showsSpeechBubble = preferences.showsSpeechBubble
+        video.speechLanguage = currentStrings.language == .zhHans ? .zhHans : .en
+        video.timePhase = videoTimePhase
         video.successor = { [weak self] in self?.previewVideoSuccessor() }
-        video.onClipDisplayed = { [weak self] command in
-            guard let self else { return }
+        video.onClipDisplayed = { [weak self, weak video] command in
+            guard let self, let video, self.petView?.video === video else { return }
             let drinking = command.reason == .idleVignette && command.clipPath == manifest.drinkingClip
-            if drinking && !recordedDrinking { recordJournal { $0.recordDrinkShared() } }
-            recordedDrinking = drinking
+            displayedRitualTea = drinking && director.activeRitual == .afternoonTea
+            let automaticDrink = drinking && !displayedRitualTea
+            if automaticDrink && !recordedDrinking { recordJournal(.automaticDrink) }
+            recordedDrinking = automaticDrink
         }
         video.onSwayLeanChanged = { [weak self] lean in
             guard let self, shake.noteLean(lean, now: monotonicNow()) else { return }
@@ -2392,28 +2239,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         video.onLoopCompleted = { [weak self, weak video] command in
             guard let self, let video, self.petView?.video === video, self.videoDirector?.command == command else { return }
-            if let next = self.videoDirector?.loopCompleted(now: self.monotonicNow()) { video.play(next, root: root) }
-            self.syncVideoDebounce()
+            if let next = self.videoDirector?.loopCompleted() { video.play(next, root: root) }
         }
         video.onFinished = { [weak self, weak video] command in
             guard let self, let video, self.petView?.video === video, self.videoDirector?.command == command else { return }
             if self.videoDirector?.isPlayingOneShot == true {
                 // Settle all app arbitration before publishing one successor to the player.
                 self.finishingVideoOneShot = true
-                let advanced = self.finishPresentation(now: self.monotonicNow(), finishingDirectorStep: self.stateController.directorStep != nil)
+                let advanced = self.finishPresentation(now: self.monotonicNow())
                 self.finishingVideoOneShot = false
                 if !self.isPanelShown {
-                    self.stopVideoDebounce()
                     return
                 }
-                self.lastVideoActivity = self.videoActivity(for: self.stateController)
-                self.videoDirector = self.oneShotReturn(after: self.stateController, advanced: advanced)
+                let activity = self.videoActivity(for: self.stateController, ritual: self.director.activeRitual)
+                self.lastVideoActivity = activity
+                self.videoDirector = self.oneShotReturn(after: self.stateController, ritual: self.director.activeRitual, advanced: advanced)
                 self.preparedReturn = nil
-                if let next = self.videoDirector?.command { video.play(next, root: root) }
-            } else if let next = self.videoDirector?.finished(now: self.monotonicNow()) {
+                if let next = self.videoDirector?.command {
+                    video.play(next, root: root)
+                    self.settleMissingOneShot(next, requested: activity)
+                }
+            } else if let next = self.videoDirector?.finished() {
                 video.play(next, root: root)
+                if let activity = self.lastVideoActivity { self.settleMissingOneShot(next, requested: activity) }
             }
-            self.syncVideoDebounce()
         }
         installedPack = .init(root: root, source: source, manifest: manifest, diagnostic: diagnostic)
         packError = nil

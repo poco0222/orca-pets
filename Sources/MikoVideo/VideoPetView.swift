@@ -165,6 +165,8 @@ public final class VideoPetView: NSView {
     public var onLoopCompleted: ((VideoPlaybackCommand) -> Void)?
     public var onFinished: ((VideoPlaybackCommand) -> Void)?
     public var hitZones = VideoHitZones()
+    public var speechLanguage: VideoSpeechLanguage = .zhHans
+    public var timePhase: VideoTimePhase = .daytime
     public var showsSpeechBubble = false { didSet { if oldValue != showsSpeechBubble { updateBubble() } } }
     public var isPlaybackActive: Bool { visible && slots.contains { ($0?.player.rate ?? 0) > 0 } }
     var activeCommand: VideoPlaybackCommand? { current.flatMap { slots[$0]?.command } }
@@ -415,7 +417,7 @@ public final class VideoPetView: NSView {
         defer { CATransaction.commit() }
         bubble.removeAllAnimations()
         guard visible, showsSpeechBubble, let current = activeCommand else { bubble.isHidden = true; return }
-        bubble.string = phrases.next(for: current.reason)
+        bubble.string = phrases.next(for: current.reason, language: speechLanguage, phase: timePhase)
         layoutBubble()
         bubble.opacity = 0; bubble.isHidden = false
         let animation = CAKeyframeAnimation(keyPath: "opacity")

@@ -93,7 +93,7 @@ public struct BreakPromptState: Equatable, Sendable {
 public enum BreakReminderPhase: Equatable, Sendable {
     case disabled
     case counting(dueAt: TimeInterval)
-    case deferred(maxDeadline: TimeInterval?)
+    case deferred
     case prompting(BreakPromptState)
     case quietBadge(since: TimeInterval, nextAutoPromptAt: TimeInterval)
     case snoozed(until: TimeInterval)
@@ -103,7 +103,6 @@ public struct BreakReminderContext: Equatable, Sendable {
     public let isSuspended: Bool
     public let isOrcaWorking: Bool
     public let isOrcaBlockingAlert: Bool
-    public let isUserTyping: Bool
     public let isDraggingPet: Bool
     public let systemIdleSeconds: TimeInterval?
 
@@ -111,14 +110,12 @@ public struct BreakReminderContext: Equatable, Sendable {
         isSuspended: Bool = false,
         isOrcaWorking: Bool = false,
         isOrcaBlockingAlert: Bool = false,
-        isUserTyping: Bool = false,
         isDraggingPet: Bool = false,
         systemIdleSeconds: TimeInterval? = nil
     ) {
         self.isSuspended = isSuspended
         self.isOrcaWorking = isOrcaWorking
         self.isOrcaBlockingAlert = isOrcaBlockingAlert
-        self.isUserTyping = isUserTyping
         self.isDraggingPet = isDraggingPet
         self.systemIdleSeconds = systemIdleSeconds
     }
@@ -138,7 +135,6 @@ public struct BreakReminderEngine: Equatable, Sendable {
     public static let defaultAwayResetThreshold: TimeInterval = 300
     public static let defaultFollowUpBeckonDelay: TimeInterval = 45
     public static let defaultAutoMinimizeDelay: TimeInterval = 120
-    public static let defaultMaxTypingDefer: TimeInterval = 300
 
     public private(set) var config: BreakReminderConfig
     public private(set) var phase: BreakReminderPhase
@@ -147,7 +143,6 @@ public struct BreakReminderEngine: Equatable, Sendable {
     private let awayResetThreshold: TimeInterval
     private let followUpBeckonDelay: TimeInterval
     private let autoMinimizeDelay: TimeInterval
-    private let maxTypingDefer: TimeInterval
 
     private var nextPromptID: UInt64 = 1
     private var suspendedSince: TimeInterval?
@@ -159,14 +154,12 @@ public struct BreakReminderEngine: Equatable, Sendable {
         now: TimeInterval = 0,
         awayResetThreshold: TimeInterval = defaultAwayResetThreshold,
         followUpBeckonDelay: TimeInterval = defaultFollowUpBeckonDelay,
-        autoMinimizeDelay: TimeInterval = defaultAutoMinimizeDelay,
-        maxTypingDefer: TimeInterval = defaultMaxTypingDefer
+        autoMinimizeDelay: TimeInterval = defaultAutoMinimizeDelay
     ) {
         self.config = config
         self.awayResetThreshold = max(1, awayResetThreshold)
         self.followUpBeckonDelay = max(1, followUpBeckonDelay)
         self.autoMinimizeDelay = max(followUpBeckonDelay + 1, autoMinimizeDelay)
-        self.maxTypingDefer = max(1, maxTypingDefer)
         self.phase = config.isEnabled ? .counting(dueAt: now + config.intervalSeconds) : .disabled
     }
 
@@ -213,8 +206,8 @@ public struct BreakReminderEngine: Equatable, Sendable {
             return nil
         case let .counting(dueAt):
             return max(now, dueAt)
-        case let .deferred(maxDeadline):
-            return maxDeadline.map { max(now, $0) }
+        case .deferred:
+            return nil
         case let .prompting(prompt):
             if let nextBeckonAt = prompt.nextBeckonAt {
                 return max(now, min(nextBeckonAt, prompt.autoMinimizeAt))
@@ -296,11 +289,11 @@ public struct BreakReminderEngine: Equatable, Sendable {
                 if prompt.isPreview {
                     phase = restoredPhaseAfterPreview(now: now)
                     if case let .prompting(real) = phase, !real.isPreview {
-                        phase = .deferred(maxDeadline: nil)
+                        phase = .deferred
                     }
                     return .dismissed
                 }
-                phase = .deferred(maxDeadline: nil)
+                phase = .deferred
                 return .dismissed
             }
             return .none
@@ -330,9 +323,7 @@ public struct BreakReminderEngine: Equatable, Sendable {
             phase = .snoozed(until: until + away)
         case let .quietBadge(since, nextAutoPromptAt):
             phase = .quietBadge(since: since, nextAutoPromptAt: nextAutoPromptAt + away)
-        case let .deferred(maxDeadline):
-            phase = .deferred(maxDeadline: maxDeadline.map { $0 + away })
-        case .disabled, .prompting:
+        case .disabled, .prompting, .deferred:
             break
         }
         return .none
@@ -419,7 +410,7 @@ public struct BreakReminderEngine: Equatable, Sendable {
         case let .prompting(prompt):
             if !prompt.isPreview, context.isOrcaBlockingAlert {
                 // Yield immediately to urgent Orca waiting/failed alerts without losing the pending break.
-                phase = .deferred(maxDeadline: nil)
+                phase = .deferred
                 return .dismissed
             }
             if now >= prompt.autoMinimizeAt {
@@ -453,25 +444,14 @@ public struct BreakReminderEngine: Equatable, Sendable {
             let isDue = now >= dueAt
             let isOpportunistic = config.useOrcaBreakpoint && orcaEnteredWorking && now >= dueAt - config.leadWindowSeconds
             guard isDue || isOpportunistic else { return .none }
-            return attemptTrigger(now: now, context: context, allowTypingDefer: true)
+            return attemptTrigger(now: now, context: context)
 
-        case let .deferred(maxDeadline):
+        case .deferred:
             guard config.isEnabled else {
                 phase = .disabled
                 return .none
             }
-            if context.isOrcaBlockingAlert || context.isDraggingPet {
-                if maxDeadline != nil { phase = .deferred(maxDeadline: nil) }
-                return .none
-            }
-            if context.isUserTyping {
-                if let maxDeadline, now < maxDeadline { return .none }
-                if maxDeadline == nil {
-                    phase = .deferred(maxDeadline: now + maxTypingDefer)
-                    return .none
-                }
-            }
-            return attemptTrigger(now: now, context: context, allowTypingDefer: false)
+            return attemptTrigger(now: now, context: context)
 
         case let .snoozed(until):
             guard config.isEnabled else {
@@ -479,7 +459,7 @@ public struct BreakReminderEngine: Equatable, Sendable {
                 return .none
             }
             guard now >= until else { return .none }
-            return attemptTrigger(now: now, context: context, allowTypingDefer: true)
+            return attemptTrigger(now: now, context: context)
 
         case let .quietBadge(_, nextAutoPromptAt):
             guard config.isEnabled else {
@@ -487,14 +467,13 @@ public struct BreakReminderEngine: Equatable, Sendable {
                 return .dismissed
             }
             guard now >= nextAutoPromptAt else { return .none }
-            return attemptTrigger(now: now, context: context, allowTypingDefer: true)
+            return attemptTrigger(now: now, context: context)
         }
     }
 
     private mutating func attemptTrigger(
         now: TimeInterval,
-        context: BreakReminderContext,
-        allowTypingDefer: Bool
+        context: BreakReminderContext
     ) -> BreakReminderEffect {
         // Empty-room guard: if the Mac has been idle for >= 5 min, count it as an organic break.
         if config.emptyRoomGuardEnabled,
@@ -507,13 +486,7 @@ public struct BreakReminderEngine: Equatable, Sendable {
 
         // Never interrupt urgent Orca approval/failure alerts or an active drag gesture.
         if context.isOrcaBlockingAlert || context.isDraggingPet {
-            phase = .deferred(maxDeadline: nil)
-            return .none
-        }
-
-        // Defer briefly while the user is actively typing (bounded to maxTypingDefer).
-        if allowTypingDefer && context.isUserTyping {
-            phase = .deferred(maxDeadline: now + maxTypingDefer)
+            phase = .deferred
             return .none
         }
 

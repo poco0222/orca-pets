@@ -76,6 +76,12 @@ struct M9LandingPlacementTests {
         app.handleDragEnded(finalOrigin: .zero, precomputedDockResolution: (.notRunning, screens, .notRunning))
         #expect(app.currentAnimation == .idle && prefs.orcaDockOffset == savedOffset && prefs.desktopOrigin == nil)
 
+        app.refreshPlacementAndVisibility(precomputedDockResolution: first)
+        beginDrag()
+        app.refreshPlacementAndVisibility(precomputedDockResolution: replacement)
+        app.handleDragEnded(finalOrigin: .zero, precomputedDockResolution: replacement)
+        #expect(prefs.orcaDockOffset == savedOffset && prefs.desktopOrigin == nil)
+
         prefs.displayMode = .alwaysOnDesktop
         prefs.desktopOrigin = landingPoint
         app.refreshPlacementAndVisibility(precomputedDockResolution: (.notRunning, screens, .notRunning))

@@ -110,8 +110,8 @@ public struct GrumpinessEngine: Equatable, Sendable {
 
     @discardableResult
     public mutating func activatePendingPoutingIfEligible(baseState: PetStateName, interaction: PetInteraction?,
-                                                         isTyping: Bool, canPresent: Bool, now: TimeInterval) -> Bool {
-        guard baseState == .idle, !isTyping, canPresent else { cancelPouting(); return false }
+                                                         canPresent: Bool, now: TimeInterval) -> Bool {
+        guard baseState == .idle, canPresent else { cancelPouting(); return false }
         guard pendingPouting, interaction == nil else { return false }
         pendingPouting = false
         expiresAt = now + 15

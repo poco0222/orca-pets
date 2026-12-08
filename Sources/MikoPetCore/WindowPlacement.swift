@@ -68,7 +68,6 @@ public struct CGWindowCandidate: Equatable, Sendable {
 public struct SelectedOrcaWindow: Equatable, Sendable {
     public let windowID: UInt32
     public let appKitFrame: CGRect
-    public let usedAccessibilityMatch: Bool
 }
 
 public struct OrcaRuntimeSnapshot: Equatable, Sendable {
@@ -154,39 +153,17 @@ public enum WindowPlacement {
             frame.size.width >= minimumOrcaWindowSize.width && frame.size.height >= minimumOrcaWindowSize.height
     }
 
-    /// A tracked ID must come from a unique AX match in the current PID and Space.
     public static func selectOrcaWindow(
-        from candidates: [CGWindowCandidate], orcaPID: Int32, screens: [ScreenMetrics],
-        preferredAXCGFrame: CGRect? = nil, preferredWindowID: UInt32? = nil, axMatchTolerance: CGFloat = 2
+        from candidates: [CGWindowCandidate], orcaPID: Int32, screens: [ScreenMetrics]
     ) -> SelectedOrcaWindow? {
         guard let height = primaryScreenHeight(from: screens) else { return nil }
         let valid = candidates.lazy.filter {
             $0.ownerPID == orcaPID && $0.isOnScreen && $0.layer == 0 && $0.alpha > 0.01 && isValidOrcaWindowFrame($0.cgBounds)
         }
         guard let front = valid.first else { return nil }
-        var preferred: CGWindowCandidate?
-        var ambiguousAXMatch = false
-        if let frame = preferredAXCGFrame, isValidOrcaWindowFrame(frame) {
-            let matches = valid.filter {
-                let cg = $0.cgBounds
-                return abs(cg.minX - frame.minX) <= axMatchTolerance && abs(cg.minY - frame.minY) <= axMatchTolerance &&
-                    abs(cg.maxX - frame.maxX) <= axMatchTolerance && abs(cg.maxY - frame.maxY) <= axMatchTolerance
-            }
-            var iterator = matches.makeIterator()
-            if let first = iterator.next() {
-                if iterator.next() == nil {
-                    preferred = first
-                } else {
-                    ambiguousAXMatch = true
-                }
-            }
-        }
-        if preferred == nil, !ambiguousAXMatch, let preferredWindowID {
-            preferred = valid.first { $0.windowID == preferredWindowID }
-        }
-        let match = preferred ?? front
-        return SelectedOrcaWindow(windowID: match.windowID, appKitFrame: convertCGToAppKit(match.cgBounds, primaryScreenHeight: height),
-                                  usedAccessibilityMatch: preferred != nil)
+        return SelectedOrcaWindow(windowID: front.windowID,
+                                  appKitFrame: convertCGToAppKit(front.cgBounds, primaryScreenHeight: height))
+
     }
 
     /// Resolves pet visibility and window frame for the current mode, preferences, screens, and Orca state.

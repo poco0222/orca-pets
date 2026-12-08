@@ -105,6 +105,7 @@ public struct VideoPackManifest: Codable, Sendable {
     public var playbackRates: VideoPlaybackRates?
     public var hitZones = VideoHitZones()
     public var slots = VideoSlots()
+    public var clipTimePhases: [String: [String]]?
     public init(name: String) { self.name = name }
 
     public init(from decoder: Decoder) throws {
@@ -120,6 +121,7 @@ public struct VideoPackManifest: Codable, Sendable {
         playbackRates = try c.decodeIfPresent(VideoPlaybackRates.self, forKey: .playbackRates)
         hitZones = try c.decodeIfPresent(VideoHitZones.self, forKey: .hitZones) ?? .init()
         slots = try c.decode(VideoSlots.self, forKey: .slots)
+        clipTimePhases = try c.decodeIfPresent([String: [String]].self, forKey: .clipTimePhases)
     }
 
     public var drinkingClip: String? {
@@ -137,12 +139,22 @@ public struct VideoPackManifest: Codable, Sendable {
         return Set(singles + relay).sorted()
     }
 
+    public func allowedPhases(for clipPath: String) -> Set<VideoTimePhase>? {
+        clipTimePhases?[clipPath].map { Set($0.compactMap(VideoTimePhase.init(rawValue:))) }
+    }
+
     public func validate() throws {
         if let marker = drinkingFirstSipSeconds {
             guard marker.isFinite, marker > 0, drinkingClip != nil else { throw VideoError("Invalid first sip marker") }
         }
         try referenceAnchor?.validate()
-        try playbackRates?.validate(validPaths: Set(paths))
+        let validPaths = Set(paths)
+        try playbackRates?.validate(validPaths: validPaths)
+        for (path, phases) in clipTimePhases ?? [:] {
+            guard validPaths.contains(path), !phases.isEmpty, phases.allSatisfy({ VideoTimePhase(rawValue: $0) != nil }) else {
+                throw VideoError("Invalid time phases for \(path)")
+            }
+        }
         guard version == 1, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               (1...4096).contains(canvasWidth), (1...4096).contains(canvasHeight),
               footBaselineY > 0, footBaselineY <= 1, standingHeightRatio > 0, standingHeightRatio <= footBaselineY,

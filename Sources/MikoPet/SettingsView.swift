@@ -34,15 +34,13 @@ struct SettingsSnapshot: Equatable {
     let canRestore: Bool
     let tempo: VideoPlaybackTempo
     let bubbles: Bool
-    let keyboardEnabled: Bool
-    let keyboardStatus: KeyboardSyncStatus
-    let keyboardPathHint: Bool
-    let axEnabled: Bool
-    let axStatus: AccessibilityTrackingStatus
-    let axPathHint: Bool
     let audioHintEnabled: Bool
     let hasGreetingHistory: Bool
     let journal: CompanionJournalSnapshot
+    let dayLedger: CompanionDayLedger
+    let progress: CompanionProgress
+    let timePhase: TimeOfDayPhase
+    let availableRitual: DailyRitualKind?
     var speedEnabled: Bool = false
     var speedSuspended: Bool = false
     var speedConfig: SpeedMonitorConfig = SpeedMonitorConfig()
@@ -62,9 +60,7 @@ struct SettingsSnapshot: Equatable {
 
 enum SettingsCommand {
     case showMiko(Bool), mode(DisplayMode), size(PetSizePreset), resetPosition, appearance(AppAppearance), language(AppLanguage)
-    case sync(Bool), scope(AgentScope), keyboard(Bool), accessibility(Bool)
-    case requestKeyboard, keyboardSettings, checkKeyboard, retryKeyboard
-    case requestAX, axSettings, checkAX
+    case sync(Bool), scope(AgentScope)
     case audioHint(Bool), clearGreetingHistory, recordJournal(Bool), clearJournal
     case preview(VideoPreviewItem), choosePack, importClip, restorePack, tempo(VideoPlaybackTempo), bubbles(Bool)
     case speedEnabled(Bool), speedSource(SpeedSourceKind, Bool), speedHoldSeconds(Double)
@@ -93,7 +89,7 @@ final class SettingsViewModel: ObservableObject {
 }
 
 enum SettingsPage: CaseIterable {
-    case general, orca, reminders, tokenSpeed, privacy, animations
+    case general, orca, reminders, tokenSpeed, companion, animations
 
     var title: SettingsText {
         switch self {
@@ -101,7 +97,7 @@ enum SettingsPage: CaseIterable {
         case .orca: .orca
         case .reminders: .reminders
         case .tokenSpeed: .tokenSpeed
-        case .privacy: .privacy
+        case .companion: .companion
         case .animations: .animations
         }
     }
@@ -112,7 +108,7 @@ enum SettingsPage: CaseIterable {
         case .orca: ("arrow.triangle.2.circlepath", .teal)
         case .reminders: ("cup.and.saucer.fill", .mint)
         case .tokenSpeed: ("speedometer", .blue)
-        case .privacy: ("hand.raised.fill", .indigo)
+        case .companion: ("heart.fill", .indigo)
         case .animations: ("sparkles", .orange)
         }
     }
@@ -214,7 +210,7 @@ struct SettingsDetail: View {
                     case .orca: orca
                     case .reminders: reminders
                     case .tokenSpeed: tokenSpeed
-                    case .privacy: privacy
+                    case .companion: companion
                     case .animations: EmptyView()
                     }
                 }
@@ -296,16 +292,6 @@ struct SettingsDetail: View {
                 if state.canRestore { Button(strings[.restorePack]) { model.send(.restorePack) } }
             }
         }
-        Section {
-            Toggle(strings.recordCompanionJournal, isOn: binding(state.journal.isEnabled, SettingsCommand.recordJournal))
-            LabeledContent(strings[.companionDays], value: state.journal.companionDays, format: .number)
-            LabeledContent(strings[.headPats], value: state.journal.headPats, format: .number)
-            LabeledContent(strings[.completionsWitnessed], value: state.journal.completionsWitnessed, format: .number)
-            LabeledContent(strings[.comebacksWitnessed], value: state.journal.comebacksWitnessed, format: .number)
-            LabeledContent(strings[.drinksShared], value: state.journal.drinksShared, format: .number)
-            LabeledContent(strings[.breaksTaken], value: state.journal.breaksTaken, format: .number)
-            Button(strings.clearCompanionJournal) { model.send(.clearJournal) }
-        } header: { Text(strings.companionJournal) } footer: { Text(strings[.journalPrivacy]) }
     }
 
     @ViewBuilder private var orca: some View {
@@ -546,31 +532,162 @@ struct SettingsDetail: View {
         }
     }
 
-    @ViewBuilder private var privacy: some View {
+    @ViewBuilder private var companion: some View {
+        let completedRituals = DailyRitualKind.allCases.filter { state.dayLedger.completedRituals.contains($0) }
         Section {
-            Toggle(strings[.enableKeyboard], isOn: binding(state.keyboardEnabled, SettingsCommand.keyboard))
-            statusRow(strings[.status], strings.keyboardStatusTitle(state.keyboardStatus), keyboardColor)
-            if state.keyboardEnabled && (state.keyboardStatus == .permissionNeeded || state.keyboardStatus == .unavailable) {
-                permissionButtons(keyboard: true, retry: state.keyboardStatus == .unavailable)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    currentTimePhaseBadge
+                    Spacer(minLength: 8)
+                    dayPhaseLampStrip
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    currentTimePhaseBadge
+                    dayPhaseLampStrip
+                }
+            }
+
+            if let ritual = state.availableRitual {
+                let done = state.dayLedger.completedRituals.contains(ritual)
+                let earlierDone = completedRituals.filter { $0 != ritual }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        Image(systemName: ritualSymbol(ritual))
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(done ? .green : .indigo)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(strings.ritualSpotlightTitle(ritual))
+                            Text(strings[.todayRitualLabel])
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        if done {
+                            Text(strings[.ritualCompletedToday])
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color.green.opacity(0.14)))
+                                .overlay(Capsule().strokeBorder(Color.green.opacity(0.3), lineWidth: 0.75))
+                                .fixedSize(horizontal: true, vertical: false)
+                        } else {
+                            Text(strings[.ritualMenuHint])
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.trailing)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if !earlierDone.isEmpty {
+                        completedRitualPillsRow(earlierDone)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "leaf.fill")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.mint)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(strings[.middayQuietWindow])
+                            Text(strings[.middayQuietHint])
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if !completedRituals.isEmpty {
+                        completedRitualPillsRow(completedRituals)
+                    }
+                }
+            }
+
+            if !state.journal.isEnabled {
+                Text(strings[.todayActivityJournalPaused])
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if state.dayLedger.headPats > 0 || state.dayLedger.completionsWitnessed > 0 || state.dayLedger.breaksTaken > 0 {
+                HStack(spacing: 8) {
+                    todayStatChip(label: strings[.todayHeadPats], count: state.dayLedger.headPats, symbol: "heart.fill", color: .pink)
+                    todayStatChip(label: strings[.todayCompletions], count: state.dayLedger.completionsWitnessed, symbol: "checkmark.seal.fill", color: .teal)
+                    todayStatChip(label: strings[.todayBreaks], count: state.dayLedger.breaksTaken, symbol: "cup.and.saucer.fill", color: .mint)
+                }
+            } else {
+                Text(strings[.todayActivityEmpty])
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(strings[.privacyHelp]).font(.callout).foregroundStyle(.secondary).textCase(nil)
-                Text("\(strings.keyboardRhythmSync) · L1")
-            }
-        } footer: {
-            Text(keyboardFooter)
+            Text(strings[.todayDigest])
         }
+
         Section {
-            Toggle(strings[.enableAX], isOn: binding(state.axEnabled, SettingsCommand.accessibility))
-            statusRow(strings[.status], strings.accessibilityStatusTitle(state.axStatus), axColor)
-            if state.axEnabled && state.axStatus == .permissionNeeded {
-                permissionButtons(keyboard: false, retry: false)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(.orange)
+                        Text(strings.rankTitle(state.progress.rank))
+                            .font(.headline)
+                    }
+                    Spacer(minLength: 8)
+                    Text(strings.sparkPointsValue(state.progress.sparkPoints))
+                        .font(.subheadline.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                if let next = state.progress.nextRank, let remaining = state.progress.pointsToNextRank {
+                    let floorPoints = state.progress.rank.minimumSparkPoints
+                    let span = max(1, next.minimumSparkPoints - floorPoints)
+                    let currentInTier = min(max(0, state.progress.sparkPoints - floorPoints), span)
+                    ProgressView(value: Double(currentInTier), total: Double(span))
+                        .tint(.orange)
+                    Text(strings.nextRankProgress(remaining, nextRank: next))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ProgressView(value: 1, total: 1)
+                        .tint(.mint)
+                    Label(strings[.maxRankEarned], systemImage: "checkmark.seal.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.mint)
+                }
             }
-        } header: { Text("\(strings.enhancedOrcaTracking) · L2") } footer: {
-            Text(([strings[.axHelp]] + (state.mode == .alwaysOnDesktop ? [strings[.dockOnlyHelp]] : [])
-                  + (state.axPathHint ? [strings.accessibilitySettingsPathHint] : [])).joined(separator: "\n"))
+            .padding(.vertical, 2)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(strings[.milestonesTitle])
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2), spacing: 10) {
+                    ForEach(CompanionMilestone.allCases, id: \.self) { milestone in
+                        milestoneCard(milestone)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        } header: {
+            Text(strings[.sparkGrowthHeader])
+        } footer: {
+            Text(strings[.sparkGrowthFooter])
         }
+
+        Section {
+            Toggle(strings.recordCompanionJournal, isOn: binding(state.journal.isEnabled, SettingsCommand.recordJournal))
+            LabeledContent(strings[.companionDays], value: state.journal.companionDays, format: .number)
+            LabeledContent(strings[.headPats], value: state.journal.headPats, format: .number)
+            LabeledContent(strings[.completionsWitnessed], value: state.journal.completionsWitnessed, format: .number)
+            LabeledContent(strings[.comebacksWitnessed], value: state.journal.comebacksWitnessed, format: .number)
+            LabeledContent(strings[.drinksShared], value: state.journal.drinksShared, format: .number)
+            LabeledContent(strings[.breaksTaken], value: state.journal.breaksTaken, format: .number)
+            LabeledContent(strings[.ritualsCompleted], value: state.journal.ritualsCompleted, format: .number)
+            Button(strings.clearCompanionJournal) { model.send(.clearJournal) }
+        } header: { Text(strings.companionJournal) } footer: { Text(strings[.journalPrivacy]) }
+
         Section {
             Toggle(strings.audioActivityHint, isOn: binding(state.audioHintEnabled, SettingsCommand.audioHint))
             LabeledContent(strings[.greetingHistory]) {
@@ -580,45 +697,214 @@ struct SettingsDetail: View {
         } header: { Text(strings[.dailyContext]) } footer: { Text(strings[.audioHintHelp]) }
     }
 
-    private var keyboardFooter: String {
-        var lines = [strings[.keyboardHelp]]
-        if state.keyboardEnabled && (state.keyboardStatus == .permissionNeeded || state.keyboardStatus == .unavailable) {
-            lines.append(strings.inputMonitoringReopenHint)
-            if state.keyboardPathHint { lines.append(strings.inputMonitoringSettingsPathHint) }
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    private var keyboardColor: Color {
-        switch state.keyboardStatus {
-        case .active: .green
-        case .permissionNeeded, .unavailable, .pausedSecureInput: .orange
-        case .standby, .off: .secondary
-        }
-    }
-
-    private var axColor: Color {
-        switch state.axStatus {
-        case .active: .green
-        case .permissionNeeded, .fallbackL0: .orange
-        case .standby, .off, .onlyInDockMode: .secondary
+    private var currentTimePhaseBadge: some View {
+        let color = timePhaseColor(state.timePhase)
+        return HStack(spacing: 10) {
+            Image(systemName: timePhaseSymbol(state.timePhase))
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(color.opacity(0.15)))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(strings.timePhaseTitle(state.timePhase))
+                    .font(.headline)
+                    .fixedSize(horizontal: true, vertical: false)
+                Text(strings[.currentTimePhase])
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
         }
     }
 
-    private func permissionButtons(keyboard: Bool, retry: Bool) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack { permissionActions(keyboard: keyboard, retry: retry) }.fixedSize()
-            VStack(alignment: .leading, spacing: 6) { permissionActions(keyboard: keyboard, retry: retry) }
+    private var dayPhaseLampStrip: some View {
+        HStack(spacing: 6) {
+            ForEach(TimeOfDayPhase.allCases, id: \.self) { phase in
+                let isActive = state.dayLedger.activePhases.contains(phase)
+                let isCurrent = phase == state.timePhase
+                let color = timePhaseColor(phase)
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(isActive ? color : Color.secondary.opacity(0.35))
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                    Text(strings.timePhaseShortTitle(phase))
+                        .font(.caption.weight(isActive ? .semibold : .regular))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .foregroundStyle(isActive ? color : .secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(isActive ? color.opacity(0.14) : Color.secondary.opacity(0.08)))
+                .overlay(
+                    Capsule().strokeBorder(
+                        isActive ? color.opacity(0.35) : (isCurrent ? Color.secondary.opacity(0.32) : Color.clear),
+                        lineWidth: 0.75
+                    )
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(strings.timePhaseTitle(phase))
+            }
         }
     }
 
-    @ViewBuilder private func permissionActions(keyboard: Bool, retry: Bool) -> some View {
-        Button(retry ? strings.retryKeyboardRhythmSync : strings[.request]) {
-            model.send(retry ? .retryKeyboard : (keyboard ? .requestKeyboard : .requestAX))
-        }.buttonStyle(.borderedProminent)
-        Button(strings[.systemSettings]) { model.send(keyboard ? .keyboardSettings : .axSettings) }.buttonStyle(.bordered)
-        if !retry {
-            Button(strings[.checkAgain]) { model.send(keyboard ? .checkKeyboard : .checkAX) }.buttonStyle(.bordered)
+    private func completedRitualPillsRow(_ rituals: [DailyRitualKind]) -> some View {
+        HStack(spacing: 6) {
+            Text(strings[.todayRitualsCompletedLabel])
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(rituals, id: \.self) { ritual in
+                Text("\(strings.ritualTitle(ritual)) ✓")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.green)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.green.opacity(0.12)))
+                    .overlay(Capsule().strokeBorder(Color.green.opacity(0.28), lineWidth: 0.75))
+            }
+        }
+    }
+
+    private func todayStatChip(label: String, count: Int, symbol: String, color: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(color)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(count)")
+                    .font(.headline.monospacedDigit())
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quinary))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.75)
+        )
+    }
+
+    private func milestoneCard(_ milestone: CompanionMilestone) -> some View {
+        let unlocked = state.progress.milestones.contains(milestone)
+        let (current, target) = milestoneProgress(milestone)
+        let accent = milestoneAccent(milestone)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: milestoneSymbol(milestone))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(unlocked ? accent : .secondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(unlocked ? accent.opacity(0.16) : Color.secondary.opacity(0.10))
+                    )
+                Text(strings.milestoneTitle(milestone))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(unlocked ? .primary : .secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+                Spacer(minLength: 4)
+                if unlocked {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(accent)
+                        .accessibilityLabel(strings[.milestoneUnlocked])
+                } else {
+                    Text("\(min(max(0, current), target)) / \(target)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            Text(strings.milestoneDescription(milestone))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.quinary)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(unlocked ? accent.opacity(0.06) : Color.clear)
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    unlocked ? accent.opacity(0.35) : Color(nsColor: .separatorColor).opacity(0.45),
+                    lineWidth: 0.75
+                )
+        )
+    }
+
+    private func timePhaseSymbol(_ phase: TimeOfDayPhase) -> String {
+        switch phase {
+        case .morning: "sunrise.fill"
+        case .daytime: "sun.max.fill"
+        case .evening: "sunset.fill"
+        case .lateNight: "moon.stars.fill"
+        }
+    }
+
+    private func timePhaseColor(_ phase: TimeOfDayPhase) -> Color {
+        switch phase {
+        case .morning: .orange
+        case .daytime: .teal
+        case .evening: .pink
+        case .lateNight: .indigo
+        }
+    }
+
+    private func ritualSymbol(_ ritual: DailyRitualKind) -> String {
+        switch ritual {
+        case .morningGreeting: "sunrise.fill"
+        case .afternoonTea: "cup.and.saucer.fill"
+        case .nightWatchCheer: "moon.stars.fill"
+        }
+    }
+
+    private func milestoneSymbol(_ milestone: CompanionMilestone) -> String {
+        switch milestone {
+        case .firstSpark: "sparkles"
+        case .weekTogether: "calendar"
+        case .gentlePats: "heart.fill"
+        case .comebackWitness: "flame.fill"
+        case .healthyBreaks: "figure.walk"
+        case .teaAndTime: "cup.and.saucer.fill"
+        }
+    }
+
+    private func milestoneAccent(_ milestone: CompanionMilestone) -> Color {
+        switch milestone {
+        case .firstSpark: .orange
+        case .weekTogether: .mint
+        case .gentlePats: .accentColor
+        case .comebackWitness: .orange
+        case .healthyBreaks: .mint
+        case .teaAndTime: .accentColor
+        }
+    }
+
+    private func milestoneProgress(_ milestone: CompanionMilestone) -> (Int, Int) {
+        switch milestone {
+        case .firstSpark: (state.journal.companionDays, 1)
+        case .weekTogether: (state.journal.companionDays, 7)
+        case .gentlePats: (state.journal.headPats, 20)
+        case .comebackWitness: (state.journal.comebacksWitnessed, 3)
+        case .healthyBreaks: (state.journal.breaksTaken, 5)
+        case .teaAndTime: (state.journal.ritualsCompleted, 3)
         }
     }
 
@@ -663,7 +949,7 @@ struct SettingsDetail: View {
     }
 
     private func groupTitle(_ group: VideoPreviewGroup) -> String {
-        strings[group == .work ? .work : group == .interaction ? .interaction : .companion]
+        strings[group == .work ? .work : group == .interaction ? .interaction : .companionAnimations]
     }
 
     private func phaseText(_ phase: VideoPreviewPlaybackState.Phase) -> SettingsText {

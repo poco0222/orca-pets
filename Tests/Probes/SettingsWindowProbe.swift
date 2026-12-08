@@ -106,6 +106,68 @@ struct SettingsWindowProbe {
             } else {
                 precondition(controller.preview.video.slotCount == 0 && !controller.preview.isActive)
             }
+            if page == .companion {
+                let symbols = [
+                    "sunrise.fill", "sun.max.fill", "sunset.fill", "moon.stars.fill",
+                    "leaf.fill", "cup.and.saucer.fill", "heart.fill", "checkmark.seal.fill",
+                    "checkmark.circle.fill", "sparkles", "calendar", "flame.fill", "figure.walk"
+                ]
+                for symbol in symbols {
+                    precondition(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil,
+                                 "Missing SF Symbol: \(symbol)")
+                }
+                let companionStates: [(String, SettingsSnapshot)] = [
+                    ("quiet-paused", companionSnapshot(catalog: items, language: .zhHans, appearance: .light,
+                                                       enabled: false, phase: .daytime, ritual: nil,
+                                                       completedRituals: [.morningGreeting],
+                                                       activePhases: [.morning], todayCounts: (0, 0, 0),
+                                                       totals: (1, 0, 0, 0, 0, 0, 1))),
+                    ("morning-uncompleted-lv1", companionSnapshot(catalog: items, language: .zhHans, appearance: .light,
+                                                                  enabled: true, phase: .morning, ritual: .morningGreeting,
+                                                                  completedRituals: [],
+                                                                  activePhases: [.morning], todayCounts: (0, 0, 0),
+                                                                  totals: (1, 0, 0, 0, 0, 0, 0))),
+                    ("active-tea-lv2", companionSnapshot(catalog: items, language: .en, appearance: .dark,
+                                                         enabled: true, phase: .evening, ritual: .afternoonTea,
+                                                         completedRituals: [.morningGreeting],
+                                                         activePhases: [.morning, .daytime, .evening], todayCounts: (4, 2, 1),
+                                                         totals: (5, 14, 6, 1, 2, 3, 2))),
+                    ("done-night-max-lv4", companionSnapshot(catalog: items, language: .zhHans, appearance: .system,
+                                                             enabled: true, phase: .lateNight, ritual: .nightWatchCheer,
+                                                             completedRituals: [.morningGreeting, .afternoonTea, .nightWatchCheer],
+                                                             activePhases: Set(TimeOfDayPhase.allCases), todayCounts: (8, 5, 2),
+                                                             totals: (12, 26, 20, 4, 7, 6, 5)))
+                ]
+                for (label, state) in companionStates {
+                    controller.update(state)
+                    settle(0.08)
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    if let scrollView = descendant(in: detail, matching: { $0 is NSScrollView }) as? NSScrollView,
+                       let document = scrollView.documentView {
+                        let docRect = document.bounds
+                        let clipRect = scrollView.contentView.bounds
+                        precondition(docRect.height > 120 && docRect.width <= clipRect.width + 1.0,
+                                     "Companion layout overflow for \(label): doc=\(docRect) clip=\(clipRect)")
+                    }
+                    precondition(host.rootView.page == .companion && window.frame == initialFrame)
+                    print("Companion state \(label): verified appearance=\(state.appearance.rawValue)")
+                }
+                for width in [580, 450, 860] {
+                    var frame = window.frame
+                    frame.size.width = CGFloat(width)
+                    window.setFrame(frame, display: false)
+                    settle(0.1)
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    if let scrollView = descendant(in: detail, matching: { $0 is NSScrollView }) as? NSScrollView,
+                       let document = scrollView.documentView {
+                        let docRect = document.bounds
+                        let clipRect = scrollView.contentView.bounds
+                        precondition(docRect.width <= clipRect.width + 1.0,
+                                     "Companion narrow overflow at width \(width): doc=\(docRect) clip=\(clipRect)")
+                    }
+                }
+                print("Companion narrow widths 580/450/860: zero horizontal overflow")
+            }
         }
 
         // Occlusion cover/uncover pause & resume check.
@@ -199,14 +261,73 @@ struct SettingsWindowProbe {
         return nil
     }
 
+    private static func companionSnapshot(catalog: VideoPreviewCatalog, language: ResolvedLanguage,
+                                          appearance: AppAppearance, enabled: Bool,
+                                          phase: TimeOfDayPhase, ritual: DailyRitualKind?,
+                                          completedRituals: Set<DailyRitualKind>,
+                                          activePhases: Set<TimeOfDayPhase>,
+                                          todayCounts: (pats: Int, completions: Int, breaks: Int),
+                                          totals: (days: Int, pats: Int, completions: Int, comebacks: Int,
+                                                   drinks: Int, breaks: Int, rituals: Int)) -> SettingsSnapshot {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        func phaseDate(_ target: TimeOfDayPhase) -> Date {
+            let hour = switch target {
+            case .morning: 8
+            case .daytime: 14
+            case .evening: 19
+            case .lateNight: 23
+            }
+            return calendar.date(from: DateComponents(year: 2026, month: 12, day: 8, hour: hour, minute: 0))!
+        }
+        var journal = CompanionJournalSnapshot(
+            isEnabled: true,
+            companionDays: max(0, totals.days - (activePhases.isEmpty ? 0 : 1)),
+            lastCountedDayKey: totals.days > (activePhases.isEmpty ? 0 : 1) ? "2026-12-07" : nil,
+            headPats: max(0, totals.pats - todayCounts.pats),
+            completionsWitnessed: max(0, totals.completions - todayCounts.completions),
+            comebacksWitnessed: totals.comebacks,
+            drinksShared: totals.drinks,
+            breaksTaken: max(0, totals.breaks - todayCounts.breaks),
+            ritualsCompleted: max(0, totals.rituals - completedRituals.count)
+        )
+        let recordDate = phaseDate(activePhases.first ?? phase)
+        for p in TimeOfDayPhase.allCases where activePhases.contains(p) {
+            journal.record(.presence, at: phaseDate(p), calendar: calendar)
+        }
+        for _ in 0..<todayCounts.pats { journal.record(.headPat, at: recordDate, calendar: calendar) }
+        for _ in 0..<todayCounts.completions { journal.record(.completion, at: recordDate, calendar: calendar) }
+        for _ in 0..<todayCounts.breaks { journal.record(.confirmedBreak, at: recordDate, calendar: calendar) }
+        for r in DailyRitualKind.allCases where completedRituals.contains(r) {
+            let rDate = switch r {
+            case .morningGreeting: phaseDate(.morning)
+            case .afternoonTea: phaseDate(.evening)
+            case .nightWatchCheer: phaseDate(.lateNight)
+            }
+            journal.record(.ritual(r), at: rDate, calendar: calendar)
+        }
+        journal.isEnabled = enabled
+        let ledger = journal.dayLedger
+        precondition(ledger.activePhases.isSuperset(of: activePhases))
+        precondition(ledger.completedRituals == completedRituals)
+        return SettingsSnapshot(strings: AppStrings(language: language), appearance: appearance, language: .system,
+                                mode: .dockToOrca, size: .extraLarge, manuallyHidden: false, scope: .allWorkspaces,
+                                syncPaused: false, syncStatus: .paused, baseState: .idle, displayedState: .idle,
+                                catalog: catalog, preview: nil, packName: "Miko", packPath: nil,
+                                packSource: .bundled, packError: nil, canRestore: false, tempo: .lively, bubbles: true,
+                                audioHintEnabled: true, hasGreetingHistory: !completedRituals.isEmpty, journal: journal,
+                                dayLedger: ledger, progress: CompanionProgress(journal: journal),
+                                timePhase: phase, availableRitual: ritual)
+    }
+
     private static func snapshot(catalog: VideoPreviewCatalog, language: ResolvedLanguage = .en,
                                  appearance: AppAppearance = .system) -> SettingsSnapshot {
         SettingsSnapshot(strings: AppStrings(language: language), appearance: appearance, language: .system, mode: .dockToOrca, size: .extraLarge,
                          manuallyHidden: false, scope: .allWorkspaces, syncPaused: false,
                          syncStatus: .paused, baseState: .idle, displayedState: .idle, catalog: catalog, preview: nil, packName: "Miko", packPath: nil,
                          packSource: .bundled, packError: nil, canRestore: false, tempo: .lively, bubbles: true,
-                         keyboardEnabled: false, keyboardStatus: .off, keyboardPathHint: false,
-                         axEnabled: false, axStatus: .off, axPathHint: false, audioHintEnabled: true,
-                         hasGreetingHistory: false, journal: .init())
+                         audioHintEnabled: true,
+                         hasGreetingHistory: false, journal: .init(),
+                         dayLedger: .init(), progress: .init(journal: .init()), timePhase: .daytime, availableRitual: nil)
     }
 }

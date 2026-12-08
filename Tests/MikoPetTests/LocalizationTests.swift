@@ -53,18 +53,50 @@ struct LocalizationTests {
         #expect(zh.syncStatusTitle(.live, isPaused: true) == "已暂停")
         #expect(en.syncStatusTitle(.live, isPaused: true) == "Paused")
 
-        let keyboardStatuses: [KeyboardSyncStatus] = [.off, .permissionNeeded, .standby, .active, .pausedSecureInput, .unavailable]
-        for status in keyboardStatuses {
-            #expect(!zh.keyboardStatusTitle(status).isEmpty)
-            #expect(!en.keyboardStatusTitle(status).isEmpty)
-            #expect(zh.keyboardStatusTitle(status) != en.keyboardStatusTitle(status))
+        for text in SettingsText.allCases {
+            #expect(!zh[text].isEmpty)
+            #expect(!en[text].isEmpty)
+            #expect(zh[text] != en[text])
         }
 
-        let axStatuses: [AccessibilityTrackingStatus] = [.off, .permissionNeeded, .onlyInDockMode, .standby, .active, .fallbackL0]
-        for status in axStatuses {
-            #expect(!zh.accessibilityStatusTitle(status).isEmpty)
-            #expect(!en.accessibilityStatusTitle(status).isEmpty)
-            #expect(zh.accessibilityStatusTitle(status) != en.accessibilityStatusTitle(status))
+        let zhShortPhases = Set(TimeOfDayPhase.allCases.map { zh.timePhaseShortTitle($0) })
+        let enShortPhases = Set(TimeOfDayPhase.allCases.map { en.timePhaseShortTitle($0) })
+        #expect(zhShortPhases.count == TimeOfDayPhase.allCases.count)
+        #expect(enShortPhases.count == TimeOfDayPhase.allCases.count)
+        for phase in TimeOfDayPhase.allCases {
+            #expect(!zh.timePhaseTitle(phase).isEmpty && !en.timePhaseTitle(phase).isEmpty)
+            #expect(zh.timePhaseTitle(phase) != en.timePhaseTitle(phase))
+            #expect(zh.timePhaseShortTitle(phase) != en.timePhaseShortTitle(phase))
         }
+
+        for ritual in DailyRitualKind.allCases {
+            #expect(!zh.ritualTitle(ritual).isEmpty && !en.ritualTitle(ritual).isEmpty)
+            #expect(zh.ritualTitle(ritual) != en.ritualTitle(ritual))
+            #expect(zh.ritualTitle(ritual, completed: true) != zh.ritualTitle(ritual, completed: false))
+            #expect(en.ritualTitle(ritual, completed: true) != en.ritualTitle(ritual, completed: false))
+            #expect(!zh.ritualSpotlightTitle(ritual).isEmpty && !en.ritualSpotlightTitle(ritual).isEmpty)
+            #expect(zh.ritualSpotlightTitle(ritual) != en.ritualSpotlightTitle(ritual))
+        }
+
+        for rank in CompanionRank.allCases {
+            #expect(zh.rankTitle(rank).contains("Lv."))
+            #expect(en.rankTitle(rank).contains("Lv."))
+            #expect(zh.rankTitle(rank) != en.rankTitle(rank))
+        }
+
+        for milestone in CompanionMilestone.allCases {
+            #expect(!zh.milestoneTitle(milestone).isEmpty && !en.milestoneTitle(milestone).isEmpty)
+            #expect(zh.milestoneTitle(milestone) != en.milestoneTitle(milestone))
+            #expect(!zh.milestoneDescription(milestone).isEmpty && !en.milestoneDescription(milestone).isEmpty)
+            #expect(zh.milestoneDescription(milestone) != en.milestoneDescription(milestone))
+        }
+
+        let sampleJournal = CompanionJournalSnapshot(companionDays: 7, headPats: 20, completionsWitnessed: 8,
+                                                     comebacksWitnessed: 3, drinksShared: 4, breaksTaken: 5,
+                                                     ritualsCompleted: 3)
+        #expect(zh.journalStatistics(sampleJournal).count == 7)
+        #expect(en.journalStatistics(sampleJournal).count == 7)
+        #expect(zh.sparkPointsValue(15) != en.sparkPointsValue(15))
+        #expect(zh.nextRankProgress(5, nextRank: .deskPartner) != en.nextRankProgress(5, nextRank: .deskPartner))
     }
 }

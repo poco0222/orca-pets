@@ -149,7 +149,7 @@ if [[ -n "${RESOLVED_IDENTITY}" ]]; then
 else
     echo "Signing ${APP_DIR} ad-hoc ('-')..."
     codesign --force --deep --sign - "${STAGED_APP}"
-    echo "Note: ad-hoc signing changes code identity on rebuild. Persistent L1/L2 macOS privacy permissions require a local signing cert (see 'Scripts/setup_local_signing.sh --help')."
+    echo "Note: ad-hoc signing changes code identity on rebuild. For a stable local signing identity, see 'Scripts/setup_local_signing.sh --help'."
 fi
 
 codesign --verify --deep --strict "${STAGED_APP}"

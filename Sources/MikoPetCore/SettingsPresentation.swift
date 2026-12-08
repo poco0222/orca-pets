@@ -1,6 +1,6 @@
 import Foundation
 
-/// Only a normal placement can drive Orca sampling, keyboard sync, or autonomous activities.
+/// Only a normal placement can drive Orca sampling or autonomous activities.
 public enum PetPlacementSource: Equatable, Sendable {
     case hidden, normal
 

@@ -15,7 +15,8 @@ public struct DirectorStep: Equatable, Sendable {
 
 public enum DirectorSequenceKind: Equatable, Sendable {
     case comebackReview, reunionGreeting, dailyGreeting, highConcurrencyPostWork, sustainedPostWork
-    case repeatedFailureWarmth, unreadBasketCleared, orcaLaunched, orcaQuit, drowsyWake, typingPausePeek, powerRecovered
+    case repeatedFailureWarmth, unreadBasketCleared, orcaLaunched, orcaQuit, drowsyWake, powerRecovered
+    case dailyRitual(DailyRitualKind)
 
     fileprivate var priority: Int {
         switch self {
@@ -23,7 +24,8 @@ public enum DirectorSequenceKind: Equatable, Sendable {
         case .reunionGreeting, .dailyGreeting, .highConcurrencyPostWork, .sustainedPostWork: 3
         case .repeatedFailureWarmth, .unreadBasketCleared: 2
         case .orcaLaunched, .orcaQuit, .drowsyWake: 1
-        case .typingPausePeek, .powerRecovered: 0
+        case .powerRecovered: 0
+        case .dailyRitual: 3
         }
     }
 }
@@ -39,36 +41,20 @@ public struct PetDirector: Equatable, Sendable {
     private var stepEndTime: TimeInterval?
     private var workStartTime: TimeInterval?
     private var sawHighConcurrencyInWorkSession = false
-    private var typingSessionStartTime: TimeInterval?
-    private var typingLastTapTime: TimeInterval?
-    private var typingTapCount = 0
-    private var typingSawBurst = false
     private var generator: SeededGenerator
     private let postWorkStretchThreshold: TimeInterval
     private let sustainedPostWorkFollowUpProbability: Double
     private let drowsyWakeDelay: TimeInterval
     private let drowsyWakeDuration: TimeInterval
-    private let sustainedTypingDuration: TimeInterval
-    private let sustainedTypingMaxGap: TimeInterval
-    private let sustainedTypingMinRate: Double
-    private let sustainedTypingMinTaps: Int
-    private let typingPeekDuration: TimeInterval
 
     public init(seed: UInt64 = 0, postWorkStretchThreshold: TimeInterval = 10,
                 sustainedPostWorkFollowUpProbability: Double = 0.70, drowsyWakeDelay: TimeInterval = 3,
-                drowsyWakeDuration: TimeInterval = 6, sustainedTypingDuration: TimeInterval = 8,
-                sustainedTypingMinTaps: Int = 16, typingPeekDuration: TimeInterval = 6.5,
-                sustainedTypingMaxGap: TimeInterval = TypingRhythmEngine.defaultBurstWindow, sustainedTypingMinRate: Double = 2.5) {
+                drowsyWakeDuration: TimeInterval = 6) {
         generator = SeededGenerator(state: seed)
         self.postWorkStretchThreshold = postWorkStretchThreshold
         self.sustainedPostWorkFollowUpProbability = sustainedPostWorkFollowUpProbability
         self.drowsyWakeDelay = drowsyWakeDelay
         self.drowsyWakeDuration = drowsyWakeDuration
-        self.sustainedTypingDuration = sustainedTypingDuration
-        self.sustainedTypingMaxGap = sustainedTypingMaxGap
-        self.sustainedTypingMinRate = sustainedTypingMinRate
-        self.sustainedTypingMinTaps = sustainedTypingMinTaps
-        self.typingPeekDuration = typingPeekDuration
     }
 
     public mutating func noteBaseStateTransition(
@@ -128,32 +114,6 @@ public struct PetDirector: Equatable, Sendable {
         pendingDrowsyWakeAt = now + drowsyWakeDelay
     }
 
-    public mutating func noteTypingTap(now: TimeInterval, isBurst: Bool) {
-        cancelAll()
-        if let last = typingLastTapTime, now - last > sustainedTypingMaxGap { noteTypingCancelled() }
-        if typingSessionStartTime == nil { typingSessionStartTime = now }
-        typingLastTapTime = now
-        typingTapCount += 1
-        typingSawBurst = typingSawBurst || isBurst
-    }
-
-    public mutating func noteTypingEndedNaturally(baseState: PetStateName, canStartIdleSequence: Bool, now: TimeInterval) {
-        defer { noteTypingCancelled() }
-        guard baseState == .idle, canStartIdleSequence,
-              let first = typingSessionStartTime, let last = typingLastTapTime else { return }
-        let span = last - first
-        guard span > 0, span >= sustainedTypingDuration, Double(typingTapCount) / span >= sustainedTypingMinRate,
-              typingSawBurst || typingTapCount >= sustainedTypingMinTaps else { return }
-        start(.typingPausePeek, now: now)
-    }
-
-    public mutating func noteTypingCancelled() {
-        typingSessionStartTime = nil
-        typingLastTapTime = nil
-        typingTapCount = 0
-        typingSawBurst = false
-    }
-
     public mutating func handlePresenceGreeting(_ greeting: PresenceGreeting, baseState: PetStateName,
                                                canStartIdleSequence: Bool, now: TimeInterval) {
         guard baseState == .idle, canStartIdleSequence else { return }
@@ -167,6 +127,16 @@ public struct PetDirector: Equatable, Sendable {
     public mutating func handlePowerRecovered(baseState: PetStateName, wasSleeping: Bool,
                                              canStartIdleSequence: Bool, now: TimeInterval) {
         if baseState == .idle && !wasSleeping && canStartIdleSequence { start(.powerRecovered, now: now) }
+    }
+
+    public mutating func startDailyRitual(_ ritual: DailyRitualKind, now: TimeInterval) {
+        guard activeSequence != .dailyRitual(ritual) else { return }
+        start(.dailyRitual(ritual), now: now)
+    }
+
+    public var activeRitual: DailyRitualKind? {
+        guard case let .dailyRitual(ritual) = activeSequence else { return nil }
+        return ritual
     }
 
     private func canStart(_ kind: DirectorSequenceKind) -> Bool {
@@ -194,8 +164,8 @@ public struct PetDirector: Equatable, Sendable {
         case .repeatedFailureWarmth: steps = [drink]
         case .unreadBasketCleared, .orcaLaunched: steps = [wave]
         case .orcaQuit, .powerRecovered: steps = [stretch]
+        case let .dailyRitual(ritual): steps = [.init(animation: ritual.animation)]
         case .drowsyWake: steps = [.init(animation: .drowsySit, duration: drowsyWakeDuration)]
-        case .typingPausePeek: steps = [.init(animation: .peeking, duration: typingPeekDuration)]
         }
         stepEndTime = currentStep?.duration.map { now + $0 }
     }
@@ -236,7 +206,6 @@ public struct PetDirector: Equatable, Sendable {
 
     public mutating func resetAll() {
         cancelAll()
-        noteTypingCancelled()
         workStartTime = nil
         sawHighConcurrencyInWorkSession = false
     }

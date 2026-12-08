@@ -21,6 +21,7 @@ struct VideoPackManifestTests {
         try Data().write(to: root.appendingPathComponent("idle.mov"))
         let manifest = try VideoPackManifest.load(in: root)
         #expect(manifest.playbackRates == nil)
+        #expect(manifest.clipTimePhases == nil && manifest.allowedPhases(for: "idle.mov") == nil)
         #expect(manifest.canvasWidth == 512 && manifest.canvasHeight == 512)
         #expect(manifest.standingHeightRatio == 0.74 && manifest.footBaselineY == 0.9)
         #expect(manifest.paths == ["idle.mov"] && manifest.referenceAnchor == nil)
@@ -45,6 +46,19 @@ struct VideoPackManifestTests {
         #expect(decoded.playbackRates == manifest.playbackRates)
         let partial = try JSONDecoder().decode(VideoPlaybackRates.self, from: Data(#"{"transitions":1.2}"#.utf8))
         #expect(partial == .init(transitions: 1.2))
+    }
+
+    @Test func clipTimePhasesRoundTripAndRejectInvalidEntries() throws {
+        var manifest = videoTestManifest()
+        manifest.clipTimePhases = ["wave.mov": ["morning", "lateNight"]]
+        let decoded = try JSONDecoder().decode(VideoPackManifest.self, from: JSONEncoder().encode(manifest))
+        try decoded.validate()
+        #expect(decoded.allowedPhases(for: "wave.mov") == [.morning, .lateNight])
+        #expect(decoded.allowedPhases(for: "idle.mov") == nil)
+        for invalid in [["missing.mov": ["morning"]], ["wave.mov": []], ["wave.mov": ["daytime", "dawn"]]] {
+            manifest.clipTimePhases = invalid
+            #expect(throws: VideoError.self) { try manifest.validate() }
+        }
     }
 
     @Test func rejectsInvalidPlaybackRateValuesAndKeys() {

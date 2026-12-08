@@ -4,26 +4,9 @@ import Testing
 
 @Suite("PetStateController")
 struct PetStateControllerTests {
-    @Test("Typing presents work without taking ownership of the base state")
-    func typingBadgesAndClockHandoff() {
-        var controller = PetStateController()
-        controller.setIdleActivity(.drinking)
-        #expect(controller.currentAnimation == .drinking)
-
-        controller.setTyping(true)
-        #expect(controller.idleActivity == nil)
-        for state: PetStateName in [.waiting, .failed, .review, .idle, .running] {
-            controller.setBaseState(state)
-            #expect(controller.isTyping && controller.currentAnimation == .running && controller.baseState == state)
-        }
-        controller.cancelTyping()
-        #expect(!controller.isTyping && controller.currentAnimation == .running)
-    }
-
-    @Test("Mouse actions cover typing, use petted on hover and dragged on drag, and resume active typing")
-    func mouseOverTyping() {
+    @Test("Mouse actions use petted on hover and dragged on drag, then restore the base state")
+    func mouseOverWorkingState() {
         var controller = PetStateController(baseState: .running)
-        controller.setTyping(true)
         let hovered = controller.handleHoverEnter(now: 0)
         #expect(hovered)
         #expect(controller.currentAnimation == .petted)
@@ -34,41 +17,14 @@ struct PetStateControllerTests {
         controller.beginDrag()
         controller.handleSingleClick()
         #expect(controller.currentAnimation == .dragged)
-        controller.setTyping(true)
         controller.endDrag()
-        #expect(controller.isTyping && controller.currentAnimation == .running)
+        #expect(controller.currentAnimation == .running)
 
         controller.handleSingleClick()
-        controller.setTyping(false)
         controller.setBaseState(.review)
         let finished = controller.handleAnimationFinished()
         #expect(finished)
         #expect(controller.currentAnimation == .review)
-    }
-
-    @Test("Live failure survives typing and expires after seven seconds while typing remains active")
-    func liveFailureWhileTyping() throws {
-        let empty = try OrcaWorktreePSParser.decode(Data(#"{"ok":true,"result":{"worktrees":[]}}"#.utf8))
-        let failed = try OrcaWorktreePSParser.decode(Data(#"""
-        {"ok":true,"result":{"worktrees":[{"worktreeId":"w","agents":[{"paneKey":"p","state":"done","mainAgent":{"outcome":"failure"}}]}]}}
-        """#.utf8))
-        var agent = OrcaAgentStateTracker()
-        var pet = PetStateController()
-        var rhythm = TypingRhythmEngine()
-        pet.setBaseState(agent.ingest(empty, now: 0))
-        pet.setBaseState(agent.ingest(failed, now: 1))
-        let alert = try #require(agent.activeFailureAlert)
-        for i in 1...7 {
-            rhythm.registerTap(now: Double(i))
-            pet.setTyping(rhythm.isActive)
-            #expect(pet.baseState == .failed && pet.currentAnimation == .running && agent.activeFailureAlert?.id == alert.id)
-        }
-        let expired = agent.expireFailureAlertIfNeeded(now: 8, expectedAlertID: alert.id)
-        #expect(expired)
-        pet.setBaseState(agent.currentState)
-        #expect(pet.isTyping && pet.baseState == .idle)
-        pet.setTyping(rhythm.advance(now: 9) != nil)
-        #expect(pet.currentAnimation == .idle && !pet.isTyping)
     }
 
     @Test("Click triggers waving, click while sleeping triggers startled, double-click triggers jumping")

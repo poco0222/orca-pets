@@ -72,10 +72,10 @@ struct BreakReminderTests {
         }
         #expect(!livePrompt.isPreview)
         #expect(engine.setSuspended(true, now: 10010) == .dismissed)
-        #expect(engine.phase == .deferred(maxDeadline: nil))
+        #expect(engine.phase == .deferred)
         #expect(engine.nextDeadline(now: 10010) == nil)
         #expect(engine.setSuspended(false, now: 10200) == .none) // 190s < 300s
-        #expect(engine.phase == .deferred(maxDeadline: nil))
+        #expect(engine.phase == .deferred)
         #expect(engine.nextDeadline(now: 10200) == nil)
         guard case let .beckon(resumedPrompt, _) = engine.advance(now: 10200, context: BreakReminderContext()) else {
             Issue.record("Expected deferred live prompt to re-prompt immediately after short lock")
@@ -143,12 +143,12 @@ struct BreakReminderTests {
 
         // Blocking Orca alert at dueAt defers with zero timer deadline.
         #expect(engine.advance(now: 3600, context: BreakReminderContext(isOrcaBlockingAlert: true)) == .none)
-        #expect(engine.phase == .deferred(maxDeadline: nil))
+        #expect(engine.phase == .deferred)
         #expect(engine.nextDeadline(now: 3600) == nil)
 
         // Dragging also keeps it deferred.
         #expect(engine.advance(now: 3620, context: BreakReminderContext(isDraggingPet: true)) == .none)
-        #expect(engine.phase == .deferred(maxDeadline: nil))
+        #expect(engine.phase == .deferred)
 
         // Clearing blocking alert & drag triggers prompt immediately.
         guard case let .beckon(firstPrompt, _) = engine.advance(now: 3630, context: BreakReminderContext()) else {
@@ -159,37 +159,11 @@ struct BreakReminderTests {
 
         // Live blocking alert arriving while prompt is open yields immediately.
         #expect(engine.advance(now: 3640, context: BreakReminderContext(isOrcaBlockingAlert: true)) == .dismissed)
-        #expect(engine.phase == .deferred(maxDeadline: nil))
+        #expect(engine.phase == .deferred)
 
         // Re-triggers cleanly once blocking alert resolves.
         guard case .beckon = engine.advance(now: 3660, context: BreakReminderContext()) else {
             Issue.record("Expected prompt to resume after blocking alert")
-            return
-        }
-    }
-
-    @Test func typingBurstDefersWithFiveMinuteCap() {
-        var engine = BreakReminderEngine(now: 0)
-        #expect(engine.advance(now: 3600, context: BreakReminderContext(isUserTyping: true)) == .none)
-        #expect(engine.phase == .deferred(maxDeadline: 3900))
-        #expect(engine.nextDeadline(now: 3600) == 3900)
-
-        // Still typing before cap -> remains deferred.
-        #expect(engine.advance(now: 3899, context: BreakReminderContext(isUserTyping: true)) == .none)
-        #expect(engine.activePrompt == nil)
-
-        // Reaches 5m cap -> fires even if user is still typing.
-        guard case let .beckon(prompt, playSound) = engine.advance(now: 3900, context: BreakReminderContext(isUserTyping: true)) else {
-            Issue.record("Expected prompt when 5m typing deferral cap hits")
-            return
-        }
-        #expect(prompt.cue == .water && playSound)
-
-        // Pause before cap fires immediately when typing stops.
-        var pauseEngine = BreakReminderEngine(now: 0)
-        #expect(pauseEngine.advance(now: 3600, context: BreakReminderContext(isUserTyping: true)) == .none)
-        guard case .beckon = pauseEngine.advance(now: 3640, context: BreakReminderContext(isUserTyping: false)) else {
-            Issue.record("Expected prompt when typing pauses")
             return
         }
     }
@@ -284,10 +258,10 @@ struct BreakReminderTests {
             Issue.record("Expected real .prompting phase restored after preview confirm")
         }
 
-        // Suspending while previewing over live .prompting transitions restored prompt to .deferred(maxDeadline: nil).
+        // Suspending while previewing over live .prompting transitions restored prompt to .deferred.
         _ = liveOver.triggerPreview(now: 3615)
         #expect(liveOver.setSuspended(true, now: 3620) == .dismissed)
-        #expect(liveOver.phase == .deferred(maxDeadline: nil))
+        #expect(liveOver.phase == .deferred)
     }
 
     // MARK: - BreakReminderPlacement Geometry
@@ -516,14 +490,14 @@ struct BreakReminderTests {
         let screens: [ScreenMetrics]
 
         init(mode: DisplayMode = .alwaysOnDesktop, config: BreakReminderConfig = BreakReminderConfig(),
-             packRoot: URL = VideoTestDesktop.packRoot) throws {
+             packRoot: URL = VideoTestDesktop.packRoot, wallNow: @escaping () -> Date = Date.init) throws {
             _ = NSApplication.shared
             defaults = try #require(UserDefaults(suiteName: suite))
             prefs = PetPreferences(defaults: defaults)
             prefs.isOrcaSyncPaused = true
             prefs.displayMode = mode
             prefs.breakReminderConfig = config
-            prefs.recordVisiblePresence(at: Date())
+            prefs.recordVisiblePresence(at: wallNow())
 
             let clock = self.clock
             let idleSpy = self.idleSpy
@@ -533,6 +507,7 @@ struct BreakReminderTests {
                 orcaTracker: tracker,
                 idleEngine: IdleCompanionEngine(seed: 1),
                 monotonicNow: { clock.now },
+                wallNow: wallNow,
                 continuousNow: { clock.now },
                 readSystemIdleSeconds: {
                     idleSpy.calls += 1
@@ -614,7 +589,8 @@ struct BreakReminderTests {
         defer { try? FileManager.default.removeItem(at: packDir) }
         try await MikoVideoFixture.writeShortPack(at: packDir, frames: 3)
 
-        let scene = try BreakTestScene(packRoot: packDir)
+        let afternoon = try #require(Calendar.autoupdatingCurrent.date(bySettingHour: 16, minute: 0, second: 0, of: Date()))
+        let scene = try BreakTestScene(packRoot: packDir, wallNow: { afternoon })
         defer { scene.close() }
         let view = try #require((scene.panel.contentView as? PetContentView)?.video)
 
@@ -669,6 +645,7 @@ struct BreakReminderTests {
         scene.app.menuNeedsUpdate(menu)
         #expect(menu.items.allSatisfy { $0.submenu == nil })
         #expect(menu.item(withTitle: strings.breakMenuHeaderPending) != nil)
+        #expect(menu.item(withTitle: strings.ritualTitle(.afternoonTea))?.action != nil)
         let confirmItem = try #require(menu.item(withTitle: strings.breakConfirmButton))
         #expect(confirmItem.target === scene.app)
         _ = scene.app.perform(confirmItem.action)
@@ -706,7 +683,6 @@ struct BreakReminderTests {
         #expect(peekScene.app.currentAnimation == .cheerJump)
         #expect(peekScene.prefs.companionJournal.breaksTaken == 1)
         try await waitForVideo { view.slotCount == 0 && !view.isPlaybackActive }
-        #expect(peekScene.app.videoDebounceTimer == nil)
 
         // Snooze while peeking retreats immediately.
         peekScene.clock.now += 3600

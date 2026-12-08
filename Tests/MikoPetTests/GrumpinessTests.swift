@@ -89,16 +89,16 @@ struct GrumpinessTests {
         let initial = pending()
         for interaction in [PetInteraction.wakingStartled, .clicking, .doubleClicking, .dragging] {
             var e = initial
-            #expect(e.activatePendingPoutingIfEligible(baseState: .idle, interaction: interaction, isTyping: false,
+            #expect(e.activatePendingPoutingIfEligible(baseState: .idle, interaction: interaction,
                                                         canPresent: true, now: 6) == false)
             #expect(e.pendingPouting && e.nextDeadline == nil)
-            #expect(e.activatePendingPoutingIfEligible(baseState: .idle, interaction: nil, isTyping: false,
+            #expect(e.activatePendingPoutingIfEligible(baseState: .idle, interaction: nil,
                                                        canPresent: true, now: 7) == true)
             #expect(e.nextDeadline == 22)
             for state in [PetStateName.waiting, .failed, .review, .running, .workIntense] {
                 for var interrupted in [initial, e] {
                     #expect(interrupted.activatePendingPoutingIfEligible(baseState: state, interaction: nil,
-                        isTyping: false, canPresent: true, now: 8) == false)
+                        canPresent: true, now: 8) == false)
                     #expect(!interrupted.isPouting && !interrupted.pendingPouting && interrupted.nextDeadline == nil)
                 }
                 var pet = PetStateController()
@@ -106,14 +106,9 @@ struct GrumpinessTests {
                 pet.setBaseState(state)
                 #expect(!pet.isPouting && pet.currentAnimation == state)
             }
-            for var interrupted in [initial, e] {
-                _ = interrupted.activatePendingPoutingIfEligible(baseState: .idle, interaction: nil, isTyping: true,
-                                                                 canPresent: true, now: 8)
-                #expect(!interrupted.isPouting && !interrupted.pendingPouting && interrupted.nextDeadline == nil)
-            }
             e.noteHeadHoverEntered(now: 8)
             var hidden = e
-            _ = hidden.activatePendingPoutingIfEligible(baseState: .idle, interaction: nil, isTyping: false,
+            _ = hidden.activatePendingPoutingIfEligible(baseState: .idle, interaction: nil,
                                                          canPresent: false, now: 9)
             #expect(hidden.nextDeadline == nil && !hidden.pendingPouting)
             e.beginDrag()
@@ -123,7 +118,7 @@ struct GrumpinessTests {
 
     @Test func soothingRequiresTwoUnbrokenSecondsAndTimeoutClearsItsTimer() {
         var e = pending()
-        e.activatePendingPoutingIfEligible(baseState: .idle, interaction: nil, isTyping: false, canPresent: true, now: 10)
+        e.activatePendingPoutingIfEligible(baseState: .idle, interaction: nil, canPresent: true, now: 10)
         let fresh = e
         e.noteHeadHoverEntered(now: 11)
         e.noteHeadHoverEntered(now: 12)
@@ -146,9 +141,6 @@ struct GrumpinessTests {
         pet.setDirectorStep(.init(animation: .drowsySit))
         #expect(pet.handleHoverEnter(now: 0) == false)
         #expect(pet.currentAnimation == .pouting && pet.directorStep == nil && pet.idleActivity == nil)
-        var typing = pet
-        typing.setTyping(true)
-        #expect(!typing.isPouting && typing.currentAnimation == .running)
         var dragging = pet
         dragging.beginDrag()
         #expect(!dragging.isPouting && dragging.currentAnimation == .dragged)
