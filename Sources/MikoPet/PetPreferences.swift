@@ -39,6 +39,7 @@ final class PetPreferences {
         static let orcaDockOffsetY = "mikoPet.orcaDockOffsetY"
         static let isSpeedMonitorEnabled = "mikoPet.isSpeedMonitorEnabled"
         static let speedMonitorConfig = "mikoPet.speedMonitorConfig"
+        static let breakReminderConfig = "mikoPet.breakReminderConfig"
     }
 
     private let defaults: UserDefaults
@@ -148,7 +149,7 @@ final class PetPreferences {
     private static let journalPrefix = "mikoPet.journal."
     private static let journalCounters: [(String, KeyPath<CompanionJournalSnapshot, Int> & Sendable)] = [
         ("companionDays", \.companionDays), ("headPats", \.headPats), ("completionsWitnessed", \.completionsWitnessed),
-        ("comebacksWitnessed", \.comebacksWitnessed), ("drinksShared", \.drinksShared)
+        ("comebacksWitnessed", \.comebacksWitnessed), ("drinksShared", \.drinksShared), ("breaksTaken", \.breaksTaken)
     ]
 
     var isCompanionJournalEnabled: Bool {
@@ -161,7 +162,8 @@ final class PetPreferences {
         return .init(isEnabled: isCompanionJournalEnabled, companionDays: count("companionDays"),
                      lastCountedDayKey: defaults.string(forKey: Self.journalPrefix + "lastCountedDayKey"),
                      headPats: count("headPats"), completionsWitnessed: count("completionsWitnessed"),
-                     comebacksWitnessed: count("comebacksWitnessed"), drinksShared: count("drinksShared"))
+                     comebacksWitnessed: count("comebacksWitnessed"), drinksShared: count("drinksShared"),
+                     breaksTaken: count("breaksTaken"))
     }
 
     func recordJournal(_ update: (inout CompanionJournalSnapshot) -> Void) {
@@ -249,6 +251,22 @@ final class PetPreferences {
         set {
             if let data = try? JSONEncoder().encode(newValue) {
                 defaults.set(data, forKey: Key.speedMonitorConfig)
+            }
+        }
+    }
+
+    var breakReminderConfig: BreakReminderConfig {
+        get {
+            guard let data = defaults.data(forKey: Key.breakReminderConfig),
+                  let decoded = try? JSONDecoder().decode(BreakReminderConfig.self, from: data)
+            else {
+                return BreakReminderConfig()
+            }
+            return decoded
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: Key.breakReminderConfig)
             }
         }
     }

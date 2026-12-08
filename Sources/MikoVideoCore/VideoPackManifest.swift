@@ -7,6 +7,7 @@ public struct VideoError: LocalizedError, Sendable {
 
 public enum VideoSlot: String, CaseIterable, Sendable {
     case idle, clickWave, cheer, pokeBody, touchTail, idleVignette, dragged
+    case remindWater, remindStand
     case working, waiting, review, failed, petted, sleeping, pouting
 
     public var isRelay: Bool { [.working, .waiting, .review, .failed, .petted, .sleeping, .pouting].contains(self) }

@@ -22,6 +22,8 @@ public enum PetStateName: String, CaseIterable, Codable, Hashable, Sendable {
     case cheerJump = "cheer-jump"
     case tailGrooming = "tail-grooming"
     case sneakSnack = "sneak-snack"
+    case remindWater = "remind-water"
+    case remindStand = "remind-stand"
 
     public var isSeatedWork: Bool { self == .running || self == .workIntense }
 

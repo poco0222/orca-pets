@@ -41,6 +41,11 @@ public enum PetInteraction: Equatable, Sendable {
 
 }
 
+public enum PetBreakOverlay: Equatable, Sendable {
+    case beckon(BreakVisualCue)
+    case celebrate
+}
+
 /// Pure interaction + agent-state + autonomous idle companion controller.
 public struct PetStateController: Equatable, Sendable {
     public static let defaultDragThreshold: Double = 4.0
@@ -48,6 +53,7 @@ public struct PetStateController: Equatable, Sendable {
 
     public private(set) var baseState: PetStateName
     public private(set) var interaction: PetInteraction?
+    public private(set) var breakOverlay: PetBreakOverlay?
     public private(set) var idleActivity: PetIdleActivity?
     public private(set) var directorStep: DirectorStep?
     public private(set) var isTyping = false
@@ -74,12 +80,19 @@ public struct PetStateController: Equatable, Sendable {
     }
 
     public var isSleeping: Bool {
-        baseState == .idle && interaction == nil && !isTyping && !isPouting && directorStep == nil && idleActivity == .sleeping
+        baseState == .idle && interaction == nil && breakOverlay == nil && !isTyping && !isPouting && directorStep == nil && idleActivity == .sleeping
     }
 
     public var currentAnimation: PetStateName {
         switch interaction {
         case .none:
+            if let breakOverlay {
+                switch breakOverlay {
+                case .beckon(.water): return .remindWater
+                case .beckon(.stand): return .remindStand
+                case .celebrate: return .cheerJump
+                }
+            }
             if isTyping {
                 return .running
             }
@@ -109,6 +122,24 @@ public struct PetStateController: Equatable, Sendable {
             isPouting = false
             idleActivity = nil
         }
+        if newState == .waiting || newState.isFailureAlert {
+            breakOverlay = nil
+        }
+    }
+
+    public mutating func setBreakOverlay(_ overlay: PetBreakOverlay?) {
+        guard let overlay else {
+            breakOverlay = nil
+            return
+        }
+        guard interaction == nil, baseState != .waiting, !baseState.isFailureAlert else { return }
+        isPouting = false
+        idleActivity = nil
+        breakOverlay = overlay
+    }
+
+    public mutating func clearBreakOverlay() {
+        breakOverlay = nil
     }
 
     public mutating func setPouting(_ active: Bool) {
@@ -166,6 +197,7 @@ public struct PetStateController: Equatable, Sendable {
     public mutating func handleSingleClick() {
         guard !isDragging, !isPouting else { return }
         let wasSleeping = isSleeping
+        breakOverlay = nil
         directorStep = nil
         idleActivity = nil
         interaction = wasSleeping ? .wakingStartled : .clicking
@@ -173,6 +205,7 @@ public struct PetStateController: Equatable, Sendable {
 
     public mutating func handleDoubleClick() {
         guard !isDragging, !isPouting else { return }
+        breakOverlay = nil
         idleActivity = nil
         directorStep = nil
         interaction = .doubleClicking
@@ -180,6 +213,7 @@ public struct PetStateController: Equatable, Sendable {
 
     public mutating func beginDrag() {
         isPouting = false
+        breakOverlay = nil
         idleActivity = nil
         directorStep = nil
         interaction = .dragging
@@ -198,6 +232,7 @@ public struct PetStateController: Equatable, Sendable {
             return false
         }
         lastHoverTriggerTime = now
+        breakOverlay = nil
         directorStep = nil
         idleActivity = nil
         interaction = .hovering
@@ -222,6 +257,10 @@ public struct PetStateController: Equatable, Sendable {
         case .hovering, .dragging:
             return false
         case .none:
+            if breakOverlay != nil {
+                breakOverlay = nil
+                return true
+            }
             if !isTyping, let directorStep, directorStep.duration == nil {
                 self.directorStep = nil
                 return true
