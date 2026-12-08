@@ -81,7 +81,11 @@ public final class VideoPetView: NSView {
             looper = nil
             layer.player = nil
             player.removeAllItems()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.removeAllAnimations()
             layer.removeFromSuperlayer()
+            CATransaction.commit()
             lastSample = nil
         }
 
@@ -165,7 +169,7 @@ public final class VideoPetView: NSView {
     public var isPlaybackActive: Bool { visible && slots.contains { ($0?.player.rate ?? 0) > 0 } }
     var activeCommand: VideoPlaybackCommand? { current.flatMap { slots[$0]?.command } }
     var loopCount: Int { current.flatMap { slots[$0]?.looper?.loopCount } ?? 0 }
-    var slotCount: Int { slots.compactMap { $0 }.count }
+    public var slotCount: Int { slots.compactMap { $0 }.count }
     var isSwayActive: Bool { swayTimer != nil }
 
     public override init(frame: NSRect) {
@@ -397,8 +401,13 @@ public final class VideoPetView: NSView {
 
     public func unload() {
         setVisible(false)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         for slot in slots.compactMap({ $0 }) { slot.stop() }
         slots = [nil, nil]; current = nil; pending = nil; prepared = nil; deferred = nil
+        canvas.removeAllAnimations()
+        bubble.removeAllAnimations()
+        CATransaction.commit()
     }
 
     private func updateBubble() {

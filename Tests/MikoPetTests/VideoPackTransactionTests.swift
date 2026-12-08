@@ -67,7 +67,7 @@ struct VideoPackTransactionTests: Sendable {
             let pack = try #require(app.installedPack)
             #expect(pack.root.path == (candidate == "saved" ? saved : bundled).path)
             #expect(pack.source == (candidate == "saved" ? .customExternal : .bundled))
-            #expect(pack.manifest.paths.count == 24 && settings.model.snapshot.catalog?.items.count == 16)
+            #expect(pack.manifest.paths.count == 26 && settings.model.snapshot.catalog?.items.count == 18)
         }
         let error = try #require(settings.model.snapshot.packError)
         #expect(error.contains(rejected.path) && error.contains("manifest.json"))

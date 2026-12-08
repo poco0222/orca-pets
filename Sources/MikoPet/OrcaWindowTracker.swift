@@ -46,6 +46,7 @@ class OrcaWindowTracker {
 
     private(set) var isScreenLocked = false
     private(set) var isSystemAsleep = false
+    private(set) var isDisplayAsleep = false
 
     private var workspaceObservers: [NSObjectProtocol] = []
     private var appObservers: [NSObjectProtocol] = []
@@ -77,6 +78,7 @@ class OrcaWindowTracker {
 
         isScreenLocked = false
         isSystemAsleep = false
+        isDisplayAsleep = false
         isTracking = false
     }
 
@@ -87,6 +89,11 @@ class OrcaWindowTracker {
 
     func setSystemAsleep(_ asleep: Bool) {
         isSystemAsleep = asleep
+        onChange?(.environmentChanged)
+    }
+
+    func setDisplayAsleep(_ asleep: Bool) {
+        isDisplayAsleep = asleep
         onChange?(.environmentChanged)
     }
 
@@ -137,6 +144,28 @@ class OrcaWindowTracker {
             }
         }
         workspaceObservers.append(didWakeToken)
+
+        let screensSleepToken = wsCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.setDisplayAsleep(true)
+            }
+        }
+        workspaceObservers.append(screensSleepToken)
+
+        let screensWakeToken = wsCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.setDisplayAsleep(false)
+            }
+        }
+        workspaceObservers.append(screensWakeToken)
 
         let screenToken = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -191,6 +220,10 @@ class OrcaWindowTracker {
 
     var screensHaveSeparateSpaces: Bool {
         NSScreen.screensHaveSeparateSpaces
+    }
+
+    func mouseLocation() -> CGPoint? {
+        NSEvent.mouseLocation
     }
 
     func currentScreens() -> [ScreenMetrics] {

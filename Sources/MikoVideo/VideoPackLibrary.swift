@@ -9,6 +9,7 @@ public enum VideoPackLibrary {
         init(_ url: URL, unknown: VideoSlot? = nil) throws {
             let stem = url.deletingPathExtension().lastPathComponent.lowercased()
             let aliases: [(String, VideoSlot)] = [
+                ("remind-water", .remindWater), ("remind-stand", .remindStand),
                 ("tail-grooming", .idleVignette), ("sneak-snack", .idleVignette), ("drinking", .idleVignette),
                 ("stretch", .idleVignette), ("idle-vignette", .idleVignette), ("idlevignette", .idleVignette), ("click-wave", .clickWave),
                 ("poke-body", .pokeBody), ("touch-tail", .touchTail), ("working", .working), ("work", .working),

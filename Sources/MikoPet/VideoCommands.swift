@@ -90,6 +90,8 @@ struct VideoActivityRequest: Equatable {
         case .peeking, .listening, .tailGrooming, .stretching:
             slot = .idle; preferredClipHint = "idle-ear-play"; forceOneShot = animation == .stretching
         case .startled: slot = .sleeping; preferredClipHint = "sleep-end"; forceOneShot = true
+        case .remindWater: slot = .remindWater
+        case .remindStand: slot = .remindStand
         }
     }
 }

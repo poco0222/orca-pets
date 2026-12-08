@@ -90,6 +90,8 @@ public struct AppStrings: Equatable, Sendable {
         case .cheerJump: return pick(zh: "翻盘欢呼", en: "cheer-jump")
         case .tailGrooming: return pick(zh: "抱尾梳毛", en: "tail-grooming")
         case .sneakSnack: return pick(zh: "偷吃橡果糖", en: "sneak-snack")
+        case .remindWater: return pick(zh: "提醒喝水", en: "remind-water")
+        case .remindStand: return pick(zh: "提醒站起", en: "remind-stand")
         case .jumping:
             return pick(zh: "跳跃", en: "jumping")
         case .waiting:
@@ -186,7 +188,8 @@ public struct AppStrings: Equatable, Sendable {
             pick(zh: "摸头 \(journal.headPats) 次", en: "Head pats: \(journal.headPats)"),
             pick(zh: "见证完成稿 \(journal.completionsWitnessed) 次", en: "Completions witnessed: \(journal.completionsWitnessed)"),
             pick(zh: "见证翻盘 \(journal.comebacksWitnessed) 次", en: "Comebacks witnessed: \(journal.comebacksWitnessed)"),
-            pick(zh: "一起喝茶 \(journal.drinksShared) 次", en: "Drinks shared: \(journal.drinksShared)")
+            pick(zh: "一起喝茶 \(journal.drinksShared) 次", en: "Drinks shared: \(journal.drinksShared)"),
+            pick(zh: "一起休息 \(journal.breaksTaken) 次", en: "Breaks taken: \(journal.breaksTaken)")
         ]
     }
 
@@ -263,13 +266,72 @@ public struct AppStrings: Equatable, Sendable {
     public var accessibilitySettingsPathHint: String {
         pick(zh: "系统设置 → 隐私与安全性 → 辅助功能", en: "System Settings → Privacy & Security → Accessibility")
     }
+
+    // MARK: - Break Reminders
+
+    public func breakCardTitle(_ cue: BreakVisualCue) -> String {
+        switch cue {
+        case .water: pick(zh: "起来接杯水吧", en: "Time to stretch & grab water")
+        case .stand: pick(zh: "起来活动一下吧", en: "Time to stand up & stretch")
+        }
+    }
+
+    public func breakCardBody(_ cue: BreakVisualCue) -> String {
+        switch cue {
+        case .water:
+            pick(zh: "已经坐了一会儿，起身走两步喝口水，我帮你盯着工作台",
+                 en: "Take a quick step away and hydrate—I'll keep an eye on your desk.")
+        case .stand:
+            pick(zh: "站起来舒展下肩颈、接杯水歇会儿吧，回来继续高效推进",
+                 en: "Stand up, roll your shoulders, and grab some water—I'll watch things here.")
+        }
+    }
+
+    public var breakConfirmButton: String { pick(zh: "喝了 / 起来了", en: "Done") }
+    public func breakSnoozeButton(_ minutes: Int) -> String {
+        pick(zh: "稍后 \(minutes) 分钟", en: "Snooze \(minutes)m")
+    }
+    public var breakSkipButton: String { pick(zh: "跳过", en: "Skip") }
+    public var breakPreviewBadge: String { pick(zh: "试演", en: "Preview") }
+
+    public var breakMenuHeaderActive: String { pick(zh: "起来接杯水", en: "Break Reminder") }
+    public var breakMenuHeaderPending: String { pick(zh: "起来接杯水（待确认）", en: "Break Reminder (Pending)") }
+    public var breakMenuBarTooltip: String {
+        pick(zh: "MikoPet — 起来接杯水（待确认）", en: "MikoPet — Break reminder pending")
+    }
+
+    public func breakHiddenBehaviorTitle(_ behavior: BreakReminderHiddenBehavior) -> String {
+        switch behavior {
+        case .peekMiko: pick(zh: "探头现身 + 卡片", en: "Peek Miko + Card")
+        case .cardOnly: pick(zh: "仅弹出卡片", en: "Floating Card Only")
+        case .menuBarOnly: pick(zh: "仅菜单栏轻提示", en: "Menu Bar Only")
+        }
+    }
+
+    public func breakMinutesValue(_ minutes: Int) -> String {
+        pick(zh: "\(minutes) 分钟", en: "\(minutes) min")
+    }
+
+    public func breakStatusCountdown(minutes: Int, isDueSoon: Bool) -> String {
+        if isDueSoon {
+            return pick(zh: "即将提醒", en: "Due soon")
+        }
+        if minutes < 1 {
+            return pick(zh: "不到 1 分钟", en: "Under 1 min")
+        }
+        return pick(zh: "约 \(minutes) 分钟后", en: "In ~\(minutes) min")
+    }
 }
 
 public enum SettingsText: CaseIterable, Sendable {
     case videoPack, speed, original, lively, brisk, bubbles, choosePack, importClip, restorePack, builtin, external, sessionPack, noPack, replay, demoEnd, intro, looping, outro, single, finished, fallback, importInProgress
-    case windowTitle, openSettings, closeWindow, general, orca, tokenSpeed, privacy, animations, hidden
+    case windowTitle, openSettings, closeWindow, general, orca, reminders, tokenSpeed, privacy, animations, hidden
     case appearance, mode, position, interface, appearanceMode, language, modeHelp
-    case companionDays, headPats, completionsWitnessed, comebacksWitnessed, drinksShared, journalPrivacy
+    case companionDays, headPats, completionsWitnessed, comebacksWitnessed, drinksShared, breaksTaken, journalPrivacy
+    case breakScheduleHeader, breakEnableToggle, breakIntervalPresets, breakIntervalStepper, breakSnoozeStepper
+    case breakSoundToggle, breakBehaviorHeader, breakHiddenBehavior, breakOrcaBreakpointToggle, breakOrcaBreakpointHelp
+    case breakEmptyRoomToggle, breakEmptyRoomPrivacyHelp, breakPreviewButton, breakPreviewHelp
+    case breakStatusOff, breakStatusSuspended, breakStatusPrompting, breakStatusQuietBadge, breakStatusDeferred
     case dailyContext, greetingHistory, audioHintHelp
     case sync, current, automaticSync, scope, syncHelp, privacyHelp, enableKeyboard, enableAX, status
     case request, systemSettings, checkAgain, keyboardHelp, axHelp, dockOnlyHelp
@@ -306,6 +368,7 @@ extension AppStrings {
         case .closeWindow: pick(zh: "关闭窗口", en: "Close Window")
         case .general: pick(zh: "常规外观", en: "General")
         case .orca: pick(zh: "Orca 联动", en: "Orca Sync")
+        case .reminders: pick(zh: "休息提醒", en: "Break Reminders")
         case .tokenSpeed: pick(zh: "Token 速度", en: "Token Speed")
         case .privacy: pick(zh: "隐私与增强", en: "Privacy & Enhancements")
         case .animations: pick(zh: "动作预览", en: "Animations")
@@ -327,8 +390,31 @@ extension AppStrings {
         case .completionsWitnessed: pick(zh: "见证完成稿", en: "Completions witnessed")
         case .comebacksWitnessed: pick(zh: "见证连败翻盘", en: "Comebacks witnessed")
         case .drinksShared: pick(zh: "捧杯共饮", en: "Drinks shared")
+        case .breaksTaken: pick(zh: "一起休息", en: "Breaks taken")
         case .journalPrivacy: pick(zh: "手账只在本机保存匿名计数和日期，不记录路径、工作区名、对话或按键内容。",
                                    en: "The journal stores only anonymous counts and dates on this Mac. Paths, workspace names, conversations, and keystrokes are never recorded.")
+        case .breakScheduleHeader: pick(zh: "节奏与提醒", en: "Schedule & Alerts")
+        case .breakEnableToggle: pick(zh: "定时提醒起来接杯水", en: "Enable Water & Stretch Reminders")
+        case .breakIntervalPresets: pick(zh: "常用间隔", en: "Preset Interval")
+        case .breakIntervalStepper: pick(zh: "自定义间隔", en: "Custom Interval")
+        case .breakSnoozeStepper: pick(zh: "稍后提醒时长", en: "Snooze Duration")
+        case .breakSoundToggle: pick(zh: "温和提示音", en: "Gentle Sound Alert")
+        case .breakBehaviorHeader: pick(zh: "时机与隐私保护", en: "Timing & Privacy")
+        case .breakHiddenBehavior: pick(zh: "Miko 未显示时", en: "When Miko Is Hidden")
+        case .breakOrcaBreakpointToggle: pick(zh: "趁 Orca 忙碌空档顺势提醒", en: "Time Reminders Around Orca Activity")
+        case .breakOrcaBreakpointHelp: pick(zh: "临近到点且 Orca 刚好开始执行任务时顺势轻提醒；正在等待审批、报错或剧烈敲键时不打扰。",
+                                             en: "Gently prompts near the deadline when Orca starts working; defers during waiting/failure alerts or active typing.")
+        case .breakEmptyRoomToggle: pick(zh: "离开电脑自动算作已休息", en: "Count Idle Away Time as Break")
+        case .breakEmptyRoomPrivacyHelp: pick(zh: "仅在提醒即将触发时按需读取系统空闲时长（L0 零权限），绝不后台轮询，也不读取按键字符或窗口内容；锁屏、熄屏或休眠 ≥5 分钟自动重置计时。",
+                                               en: "Reads macOS system idle time only on demand right before a reminder fires (L0, zero permissions, zero polling, never reads keystrokes). Screen lock, display sleep, or system sleep ≥5 min resets the timer.")
+        case .breakPreviewButton: pick(zh: "立即试演提醒", en: "Preview Reminder Now")
+        case .breakPreviewHelp: pick(zh: "立即预览提醒卡片与动作反馈，不改变当前倒计时或陪伴手账计数。",
+                                     en: "Previews the reminder card and animation without altering your schedule or journal counts.")
+        case .breakStatusOff: pick(zh: "已关闭", en: "Off")
+        case .breakStatusSuspended: pick(zh: "锁屏、熄屏或休眠中已暂停", en: "Paused (Locked / Asleep)")
+        case .breakStatusPrompting: pick(zh: "正在提醒中", en: "Prompting now")
+        case .breakStatusQuietBadge: pick(zh: "待确认（可在菜单栏响应）", en: "Pending in menu bar")
+        case .breakStatusDeferred: pick(zh: "等待忙碌空档后提醒", en: "Deferred until pause")
         case .dailyContext: pick(zh: "日常共生与本地记录", en: "Daily Context & Local Records")
         case .greetingHistory: pick(zh: "重逢记录", en: "Greeting History")
         case .audioHintHelp: pick(zh: "伴听仅感知系统音频输出是否持续活跃，无需隐私权限，也不录制音频。",

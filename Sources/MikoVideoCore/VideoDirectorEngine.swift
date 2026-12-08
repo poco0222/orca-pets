@@ -156,13 +156,34 @@ public struct VideoDirectorEngine: Sendable {
             relay = selected
             return play(selected.start ?? selected.loop, selected.start == nil ? .loop : .intro, slot, fade)
         }
-        let pool = slots.loops[slot.rawValue] ?? slots.oneShots[slot.rawValue] ?? slots.loops["idle"] ?? []
+        let pool = resolvedPool(for: slot)
         let hinted = preferredClipHint.flatMap { hint in pool.first { $0.lowercased().contains(hint) } }
         let path: String
         if let hinted { path = hinted }
         else if let index = select(pool, for: slot) { path = pool[index] }
         else { return nil }
         return play(path, !forceOneShot && (slot.loops || slot.isRelay) ? .loop : .single, slot, fade, rotatingIdle: rotatingIdle)
+    }
+
+    private func resolvedPool(for slot: VideoSlot) -> [String] {
+        func nonEmpty(_ list: [String]?) -> [String]? {
+            guard let list, !list.isEmpty else { return nil }
+            return list
+        }
+        if let pool = nonEmpty(slots.loops[slot.rawValue]) ?? nonEmpty(slots.oneShots[slot.rawValue]) {
+            return pool
+        }
+        switch slot {
+        case .remindWater:
+            let tea = nonEmpty(slots.oneShots["idleVignette"]?.filter {
+                URL(fileURLWithPath: $0).lastPathComponent.lowercased() == "drinking-tea.mov"
+            })
+            return tea ?? nonEmpty(slots.oneShots["clickWave"]) ?? slots.loops["idle"] ?? []
+        case .remindStand:
+            return nonEmpty(slots.oneShots["clickWave"]) ?? slots.loops["idle"] ?? []
+        default:
+            return slots.loops["idle"] ?? []
+        }
     }
 
     private mutating func draw(_ count: Int) -> Int {
@@ -209,6 +230,7 @@ enum VideoPlaybackRateResolver {
         case .clickWave, .pokeBody, .touchTail, .cheer: return brisk ? 1.7 : 1.45
         case .sleeping: return brisk ? 1.1 : 1
         case .idle, .idleVignette: return brisk ? 1.3 : 1.15
+        case .remindWater, .remindStand: return brisk ? 1.15 : 1.0
         case .working, .petted, .pouting, .dragged, .review, .failed, .waiting: return brisk ? 1.5 : 1.3
         }
     }

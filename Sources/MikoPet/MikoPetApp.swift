@@ -9,7 +9,13 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private var statusItem: NSStatusItem?
+    private struct StatusBarButtonState: Equatable {
+        let speed: SpeedStatusBarPresentation?
+        let breakIndicatorActive: Bool
+        let language: ResolvedLanguage
+    }
+
+    private(set) var statusItem: NSStatusItem?
     private let preferences: PetPreferences
     private let orcaTracker: OrcaWindowTracker
     private let orcaPoller: OrcaStatePoller
@@ -25,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }()
     private var hasCreatedSpeedMenuSection = false
     private(set) var speedSnapshot: SpeedSnapshot = .empty
-    private var lastRenderedSpeedTitle: SpeedStatusBarPresentation?
+    private var lastRenderedStatusBarState: StatusBarButtonState?
     private var lastSyncedSpeedContext: SpeedMonitorContext?
     private var lastSyncedSpeedConfig: SpeedMonitorConfig?
     private var lastObservedSpeedSuspended: Bool?
@@ -40,6 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let speedDimmedAttrs: [NSAttributedString.Key: Any] = [
         .font: NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular),
         .foregroundColor: NSColor.secondaryLabelColor,
+    ]
+    private let breakDotAttrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
+        .foregroundColor: NSColor.systemTeal,
     ]
 
     var currentAnimation: PetStateName { stateController.currentAnimation }
@@ -97,9 +107,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var typingTimerGeneration: UInt64 = 0
     private var failureDecayTimer: Timer?
 
+    private var breakReminder: BreakReminderEngine
+    private let continuousNow: () -> TimeInterval
+    private let readSystemIdleSeconds: () -> TimeInterval?
+    private let playBreakSound: @MainActor () -> Void
+    private let breakPanelFactory: (@MainActor (BreakPromptState, AppStrings, Int, AppAppearance, @escaping () -> Void, @escaping () -> Void, @escaping () -> Void) -> BreakReminderPanel)?
+    private(set) var breakReminderPanel: BreakReminderPanel?
+    private(set) var breakReminderTimer: Timer?
+    private var breakReminderDeadline: TimeInterval?
+    private var lastObservedBreakSuspended: Bool?
+    private var lastHandledBreakBeckon: (id: UInt64, count: Int)?
+    private var isPeekingForBreak = false
+    private var isPeekingCheerPending = false
+    private var breakPeekFrame: CGRect?
+    private(set) var isBreakCardShown = false
+
     private var manuallyHidden = false
     private var placementSource: PetPlacementSource = .hidden
     private var isPanelVisible: Bool { placementSource != .hidden }
+    private var isPanelShown: Bool { isPanelVisible || isPeekingForBreak || isPeekingCheerPending }
     private var settingsWindow: SettingsWindowController?
     private var lastSettingsFrame: CGRect?
     private var wasOrcaFrontmost = false
@@ -124,7 +150,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
          monotonicNow: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          isSettingsWindowUnoccluded: @escaping @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) },
          legacySpeedConfigURL: URL = SpeedMonitorConfig.legacyTokSpeedConfigURL,
-         speedMonitorFactory: ((@escaping @Sendable (SpeedSnapshot) -> Void) -> SpeedMonitor)? = nil) {
+         speedMonitorFactory: ((@escaping @Sendable (SpeedSnapshot) -> Void) -> SpeedMonitor)? = nil,
+         continuousNow: @escaping () -> TimeInterval = ContinuousClockSource.now,
+         readSystemIdleSeconds: @escaping () -> TimeInterval? = SystemIdleReader.idleSeconds,
+         playBreakSound: @escaping @MainActor () -> Void = { BreakReminderAudio.playSoftChime() },
+         breakPanelFactory: (@MainActor (BreakPromptState, AppStrings, Int, AppAppearance, @escaping () -> Void, @escaping () -> Void, @escaping () -> Void) -> BreakReminderPanel)? = nil) {
         self.resolver = resolver
         self.orcaTracker = orcaTracker
         self.orcaPoller = orcaPoller
@@ -136,6 +166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.preferences = preferences
         self.legacySpeedConfigURL = legacySpeedConfigURL
         self.speedMonitorFactory = speedMonitorFactory
+        self.continuousNow = continuousNow
+        self.readSystemIdleSeconds = readSystemIdleSeconds
+        self.playBreakSound = playBreakSound
+        self.breakPanelFactory = breakPanelFactory
+        self.breakReminder = BreakReminderEngine(config: preferences.breakReminderConfig, now: continuousNow())
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -151,10 +186,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupDeviceMonitors()
         setupOrcaTracking()
         syncSpeedMonitor()
+        syncBreakReminder()
         resolveVideo()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let statusItem {
+            NSStatusBar.system.removeStatusItem(statusItem)
+            self.statusItem = nil
+        }
+        lastRenderedStatusBarState = nil
+        stopBreakReminderTimer()
+        hideBreakReminderPanel()
+        breakReminderPanel = nil
+        isPeekingForBreak = false
+        isPeekingCheerPending = false
+        breakPeekFrame = nil
+        stateController.clearBreakOverlay()
         speedMonitor?.stopSync()
         speedMonitor = nil
         lastSyncedSpeedContext = nil
@@ -182,7 +230,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Setup
 
-    private func setupStatusBar() {
+    func setupStatusBar() {
+        guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
             if let symbol = NSImage(
@@ -326,25 +375,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private var isBreakMenuBarIndicatorActive: Bool {
+        !isBreakReminderSuspended && (breakReminder.isQuietBadgeActive || (breakReminder.activePrompt != nil && !isBreakCardShown))
+    }
+
     private func renderStatusItemButton() {
         guard let button = statusItem?.button else { return }
-        let presentation = SpeedStatusBarPresentation.resolve(
+        let speed = SpeedStatusBarPresentation.resolve(
             enabled: preferences.isSpeedMonitorEnabled,
             suspended: isSpeedSuspended,
             snapshot: speedSnapshot
         )
-        if lastRenderedSpeedTitle == presentation { return }
-        lastRenderedSpeedTitle = presentation
-        if let presentation {
+        let breakActive = isBreakMenuBarIndicatorActive
+        let strings = currentStrings
+        let state = StatusBarButtonState(
+            speed: speed,
+            breakIndicatorActive: breakActive,
+            language: strings.language
+        )
+        if lastRenderedStatusBarState == state { return }
+        lastRenderedStatusBarState = state
+
+        if let speed {
             if statusBarUsesSymbol { button.imagePosition = .imageLeading }
-            button.attributedTitle = NSAttributedString(
-                string: presentation.text,
-                attributes: presentation.dimmed ? speedDimmedAttrs : speedActiveAttrs
+            let title = NSMutableAttributedString(
+                string: speed.text,
+                attributes: speed.dimmed ? speedDimmedAttrs : speedActiveAttrs
             )
+            if breakActive {
+                title.append(NSAttributedString(string: " •", attributes: breakDotAttrs))
+            }
+            button.attributedTitle = title
+        } else if breakActive {
+            if statusBarUsesSymbol { button.imagePosition = .imageLeading }
+            let title = NSMutableAttributedString()
+            if !statusBarUsesSymbol {
+                title.append(NSAttributedString(string: "Miko"))
+            }
+            title.append(NSAttributedString(string: " •", attributes: breakDotAttrs))
+            button.attributedTitle = title
         } else {
             if statusBarUsesSymbol { button.imagePosition = .imageOnly }
             button.attributedTitle = NSAttributedString(string: statusBarUsesSymbol ? "" : "Miko")
         }
+        button.toolTip = breakActive ? strings.breakMenuBarTooltip : "MikoPet"
         button.needsDisplay = true
     }
 
@@ -531,7 +605,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let oldBase = stateController.baseState
         let baseChanged = oldBase != targetState
         let now = monotonicNow()
+        let previousBreakOverlay = stateController.breakOverlay
         if baseChanged { stateController.setBaseState(targetState) }
+        let orcaEnteredWorking = !oldBase.isSeatedWork && targetState.isSeatedWork
         let isLive = canPresentLiveActivity
         director.noteBaseStateTransition(from: oldBase, to: targetState,
             hasActiveWorking: isLive && agentTracker.activeWorkingWorktreeCount > 0,
@@ -553,8 +629,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             director.handleOrcaEvent(event, baseState: targetState, displayMode: preferences.displayMode,
                                      canStartSequence: canPresentDirector, now: now)
         }
-        if baseChanged || isNewFailureAlert || forceSyncPresentation || director.currentStep != stateController.directorStep {
-            syncPresentation(resetAnimationIfSame: isNewFailureAlert && stateController.interaction == nil && !stateController.isTyping)
+        syncBreakReminder(orcaEnteredWorking: orcaEnteredWorking)
+        let breakOverlayChanged = previousBreakOverlay != stateController.breakOverlay
+        if baseChanged || isNewFailureAlert || forceSyncPresentation || breakOverlayChanged || director.currentStep != stateController.directorStep {
+            syncPresentation(resetAnimationIfSame: (isNewFailureAlert || breakOverlayChanged) && stateController.interaction == nil && !stateController.isTyping)
         }
         syncIdleCompanion()
     }
@@ -723,6 +801,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if keyboardController.status == .active { keyboardController.refreshPermissionStatus() }
         director.noteTypingEndedNaturally(baseState: stateController.baseState,
             canStartIdleSequence: canRunIdleCompanion && keyboardController.status == .active, now: now)
+        syncBreakReminder()
     }
 
     private func resetTypingState(syncUI: Bool = true) {
@@ -734,6 +813,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if syncUI && wasTyping {
             syncPresentation(resetAnimationIfSame: false)
             syncIdleCompanion()
+            syncBreakReminder()
         }
     }
 
@@ -754,7 +834,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func renderCurrentFrame() {
-        guard isPanelVisible, let video = petView?.video, let videoRoot else { return }
+        guard isPanelShown, let video = petView?.video, let videoRoot else { return }
         video.setVisible(true)
         video.setDragHeld(stateController.isDragging)
         guard !finishingVideoOneShot else { return }
@@ -776,6 +856,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let finishedStartled = stateController.interaction == .wakingStartled
         let finishedOneShotIdle = (stateController.interaction == nil && stateController.idleActivity?.isOneShot == true)
         if stateController.handleAnimationFinished() {
+            if isPeekingCheerPending && stateController.breakOverlay != .celebrate && stateController.interaction == nil {
+                retreatBreakPeekIfNeeded()
+                return true
+            }
             if finishingDirectorStep { director.noteCurrentStepFinished(now: now) }
             if finishedOneShotIdle {
                 idleEngine.noteOneShotActivityFinished(now: now, context: currentIdleScheduleContext(now: now))
@@ -948,6 +1032,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             syncPoutingTimer()
         }
         if stateController.handleHoverExit() {
+            if isPeekingCheerPending && stateController.breakOverlay != .celebrate && stateController.interaction == nil {
+                retreatBreakPeekIfNeeded()
+                return
+            }
             advanceTypingStateIfNeeded()
             activatePendingPouting()
             syncPresentation(resetAnimationIfSame: false)
@@ -976,6 +1064,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         screens: [ScreenMetrics],
         orcaFrame: CGRect?
     ) -> CGPoint {
+        if !isPanelVisible {
+            return WindowPlacement.clampOrigin(proposedOrigin, size: size, across: screens)
+        }
         switch preferences.displayMode {
         case .alwaysOnDesktop:
             return WindowPlacement.clampOrigin(proposedOrigin, size: size, across: screens)
@@ -998,6 +1089,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let origin = clampOriginForCurrentMode(dragPointerOrigin, size: panel.frame.size,
                                                screens: orcaTracker.currentScreens(), orcaFrame: lastOrcaWindowFrame)
         if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+        if isPeekingForBreak { breakPeekFrame = panel.frame }
+        repositionBreakCardIfShown()
     }
 
     private func handleDragMoved(proposedOrigin: CGPoint, cursorX: Double) {
@@ -1016,6 +1109,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let screens = precomputedDockResolution?.screens ?? orcaTracker.currentScreens()
         let startedWindowID = dragStartOrcaWindowID
         dragStartOrcaWindowID = nil
+
+        if !isPanelVisible {
+            let clampedOrigin = WindowPlacement.clampOrigin(finalOrigin, size: panel.frame.size, across: screens)
+            panel.setFrameOrigin(clampedOrigin)
+            if isPeekingForBreak || isPeekingCheerPending { breakPeekFrame = panel.frame }
+            finishDragPresentation()
+            repositionBreakCardIfShown()
+            return
+        }
 
         switch preferences.displayMode {
         case .alwaysOnDesktop:
@@ -1089,9 +1191,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func finishDragPresentation() {
         stateController.endDrag()
+        if isPeekingCheerPending && stateController.breakOverlay != .celebrate {
+            retreatBreakPeekIfNeeded()
+            return
+        }
         advanceTypingStateIfNeeded()
         activatePendingPouting()
         syncPresentation(resetAnimationIfSame: false)
+        syncBreakReminder()
     }
 
     private var canPresentLiveActivity: Bool {
@@ -1180,6 +1287,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if settingsWindow?.currentPage == .tokenSpeed {
                 updateSettingsWindow()
             }
+        }
+        if panel == nil && lastObservedBreakSuspended != isBreakReminderSuspended {
+            syncBreakReminder()
         }
         guard let panel else { return }
         isRefreshingPlacement = true
@@ -1305,14 +1415,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             recordVisiblePresenceIfNeeded()
         }
         placementSource = decision.source
+        let shouldMaintainPeek = decision.source == .hidden &&
+            !manuallyHidden &&
+            !lockedOrAsleep &&
+            !isBreakReminderSuspended &&
+            installedPack != nil &&
+            !screens.isEmpty &&
+            (isPeekingCheerPending || (breakReminder.activePrompt != nil && breakReminder.config.hiddenBehavior == .peekMiko))
+
         if let targetFrame = decision.frame {
             if panel.frame != targetFrame { panel.setFrame(targetFrame, display: true) }
             if previousSource == .hidden {
                 recordVisibleJournalDay()
-                panel.orderFrontRegardless()
+                if !isPeekingForBreak && !isPeekingCheerPending {
+                    panel.orderFrontRegardless()
+                }
+                isPeekingForBreak = false
+                isPeekingCheerPending = false
+                breakPeekFrame = nil
                 renderCurrentFrame()
             }
-        } else if previousSource != .hidden {
+        } else if shouldMaintainPeek {
+            if previousSource != .hidden {
+                resetPanelActivities(preserveBreakOverlay: true)
+            }
+        } else if previousSource != .hidden || isPeekingForBreak || isPeekingCheerPending ||
+                    panel.isVisible || (petView?.video?.isPlaybackActive == true) || ((petView?.video?.slotCount ?? 0) > 0) {
             hidePanel()
         }
 
@@ -1335,6 +1463,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             director.noteOrcaProcessEdge(isRunning: process.isRunning, wasSleeping: wasSleeping, displayMode: mode,
                 baseState: stateController.baseState, canStartIdleSequence: canRunIdleCompanion, now: monotonicNow())
         }
+        syncBreakReminder()
+        if placementSource == .hidden && !isPeekingForBreak && !isPeekingCheerPending &&
+            (panel.isVisible || (petView?.video?.isPlaybackActive == true) || ((petView?.video?.slotCount ?? 0) > 0)) {
+            hidePanel()
+        }
         syncIdleCompanion()
         if previousSource != placementSource { updateSettingsWindow() }
     }
@@ -1355,7 +1488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func resetPanelActivities() {
+    private func resetPanelActivities(preserveBreakOverlay: Bool = false) {
         resetGrumpiness()
         resetDirector()
         stopIdleBehaviorTimer()
@@ -1365,9 +1498,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dragStartOrcaWindowID = nil
         stateController.cancelIdleActivity()
         stateController.cancelTransientInteraction()
+        if !preserveBreakOverlay {
+            stateController.clearBreakOverlay()
+        }
     }
 
     private func hidePanel() {
+        isPeekingForBreak = false
+        isPeekingCheerPending = false
+        breakPeekFrame = nil
         stopVideoDebounce()
         petView?.video?.setVisible(false)
         resetPanelActivities()
@@ -1402,7 +1541,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          hasGreetingHistory: preferences.hasGreetingHistory, journal: preferences.companionJournal,
                          speedEnabled: preferences.isSpeedMonitorEnabled, speedSuspended: isSpeedSuspended,
                          speedConfig: preferences.speedMonitorConfig, speedSnapshot: speedSnapshot,
-                         speedImportFeedback: speedImportFeedback)
+                         speedImportFeedback: speedImportFeedback,
+                         breakConfig: breakReminder.config,
+                         breakStatus: currentBreakUIStatus(now: continuousNow()))
     }
 
     private func updateSettingsWindow() {
@@ -1425,6 +1566,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.onFocus = { [weak self] in
             self?.keyboardController.refreshPermissionStatus()
             self?.accessibilityController.refreshPermissionStatus()
+            self?.updateSettingsWindow()
         }
         controller.onPageChanged = { [weak self] in
             guard let self else { return }
@@ -1523,6 +1665,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func appendMikoMenuItems(to menu: NSMenu, isStatusMenu: Bool) {
         let strings = currentStrings
+        if breakReminder.isPromptOrBadgeActive {
+            let headerTitle = breakReminder.isQuietBadgeActive
+                ? strings.breakMenuHeaderPending
+                : strings.breakMenuHeaderActive
+            menu.addItem(withTitle: headerTitle, action: nil, keyEquivalent: "").isEnabled = false
+            menu.addItem(commandItem(strings.breakConfirmButton, #selector(confirmBreakReminder)))
+            menu.addItem(commandItem(strings.breakSnoozeButton(breakReminder.config.clampedSnoozeMinutes),
+                                     #selector(snoozeBreakReminder)))
+            menu.addItem(commandItem(strings.breakSkipButton, #selector(skipBreakReminder)))
+            menu.addItem(.separator())
+        }
         if let assetErrorDescription {
             menu.addItem(withTitle: strings.assetErrorTitle, action: nil, keyEquivalent: "").isEnabled = false
             menu.addItem(withTitle: assetErrorDescription, action: nil, keyEquivalent: "").isEnabled = false
@@ -1557,9 +1710,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .resetPosition: resetPosition()
         case let .appearance(appearance):
             preferences.appAppearance = appearance
+            reconcileBreakPresentationAfterPlacementChange()
         case let .language(language):
             preferences.language = language
             installApplicationCommands()
+            reconcileBreakPresentationAfterPlacementChange()
+            renderStatusItemButton()
             if isStatusMenuOpen, preferences.isSpeedMonitorEnabled, let menu = statusItem?.menu {
                 hasCreatedSpeedMenuSection = true
                 speedMenuSection.reconcile(
@@ -1644,6 +1800,422 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             reconnectSpeedRemotes()
         case .speedImportLegacyConfig:
             importLegacySpeedConfig()
+        case let .breakEnabled(enabled):
+            updateBreakConfig { $0.isEnabled = enabled }
+        case let .breakIntervalMinutes(minutes):
+            updateBreakConfig {
+                $0.intervalMinutes = min(max(BreakReminderConfig.minIntervalMinutes, minutes), BreakReminderConfig.maxIntervalMinutes)
+            }
+        case let .breakSnoozeMinutes(minutes):
+            updateBreakConfig {
+                $0.snoozeMinutes = min(max(BreakReminderConfig.minSnoozeMinutes, minutes), BreakReminderConfig.maxSnoozeMinutes)
+            }
+        case let .breakSoundEnabled(enabled):
+            updateBreakConfig { $0.soundEnabled = enabled }
+        case let .breakHiddenBehavior(behavior):
+            updateBreakConfig { $0.hiddenBehavior = behavior }
+        case let .breakOrcaBreakpoint(enabled):
+            updateBreakConfig { $0.useOrcaBreakpoint = enabled }
+        case let .breakEmptyRoomGuard(enabled):
+            updateBreakConfig { $0.emptyRoomGuardEnabled = enabled }
+        case .breakPreview:
+            triggerBreakPreview()
+        }
+    }
+
+    // MARK: - Break Reminders
+
+    @objc func confirmBreakReminder() {
+        let now = continuousNow()
+        let effect = breakReminder.confirmBreak(now: now)
+        handleBreakReminderEffect(effect, now: now, reconcileIfUnchanged: false)
+        syncBreakReminderTimer(now: now)
+        updateSettingsWindow()
+    }
+
+    @objc func snoozeBreakReminder() {
+        let now = continuousNow()
+        let effect = breakReminder.snooze(now: now)
+        handleBreakReminderEffect(effect, now: now, reconcileIfUnchanged: false)
+        syncBreakReminderTimer(now: now)
+        updateSettingsWindow()
+    }
+
+    @objc func skipBreakReminder() {
+        let now = continuousNow()
+        let effect = breakReminder.skip(now: now)
+        handleBreakReminderEffect(effect, now: now, reconcileIfUnchanged: false)
+        syncBreakReminderTimer(now: now)
+        updateSettingsWindow()
+    }
+
+    func triggerBreakPreview() {
+        let now = continuousNow()
+        let effect = breakReminder.triggerPreview(now: now)
+        handleBreakReminderEffect(effect, now: now, reconcileIfUnchanged: false)
+        syncBreakReminderTimer(now: now)
+        updateSettingsWindow()
+    }
+
+    private func updateBreakConfig(_ mutate: (inout BreakReminderConfig) -> Void) {
+        var config = preferences.breakReminderConfig
+        mutate(&config)
+        preferences.breakReminderConfig = config
+        let now = continuousNow()
+        let effect = breakReminder.updateConfig(config, now: now)
+        handleBreakReminderEffect(effect, now: now, reconcileIfUnchanged: true)
+        syncBreakReminderTimer(now: now)
+    }
+
+    private var isBreakReminderSuspended: Bool {
+        orcaTracker.isScreenLocked || orcaTracker.isSystemAsleep || orcaTracker.isDisplayAsleep
+    }
+
+    private func currentBreakUIStatus(now: TimeInterval) -> BreakReminderUIStatus {
+        guard breakReminder.config.isEnabled else { return .off }
+        if isBreakReminderSuspended { return .suspended }
+        switch breakReminder.phase {
+        case .disabled: return .off
+        case .prompting: return .prompting
+        case .quietBadge: return .quietBadge
+        case .deferred: return .deferred
+        case .counting, .snoozed:
+            let remaining = breakReminder.remainingSeconds(now: now) ?? 0
+            let minutes = Int(ceil(remaining / 60.0))
+            return .counting(remainingMinutes: minutes, isDueSoon: remaining <= 30)
+        }
+    }
+
+    private func makeBreakContext(now: TimeInterval, orcaEnteredWorking: Bool) -> BreakReminderContext {
+        let suspended = isBreakReminderSuspended
+        let isBlocking = stateController.baseState == .waiting || stateController.baseState.isFailureAlert
+        let isDragging = stateController.isDragging
+        let isTyping = stateController.isTyping
+        let isWorking = stateController.baseState.isSeatedWork
+
+        let typingCapHit: Bool
+        if case let .deferred(maxDeadline) = breakReminder.phase {
+            typingCapHit = !isTyping || (maxDeadline.map { now >= $0 } ?? false)
+        } else {
+            typingCapHit = !isTyping
+        }
+
+        var idleSeconds: TimeInterval?
+        if !suspended, !isBlocking, !isDragging, typingCapHit,
+           breakReminder.shouldQueryIdleTime(now: now, orcaEnteredWorking: orcaEnteredWorking) {
+            idleSeconds = readSystemIdleSeconds()
+        }
+
+        return BreakReminderContext(
+            isSuspended: suspended,
+            isOrcaWorking: isWorking,
+            isOrcaBlockingAlert: isBlocking,
+            isUserTyping: isTyping,
+            isDraggingPet: isDragging,
+            systemIdleSeconds: idleSeconds
+        )
+    }
+
+    func syncBreakReminder(orcaEnteredWorking: Bool = false) {
+        let now = continuousNow()
+        lastObservedBreakSuspended = isBreakReminderSuspended
+        let context = makeBreakContext(now: now, orcaEnteredWorking: orcaEnteredWorking)
+        let effect = breakReminder.advance(now: now, context: context)
+        handleBreakReminderEffect(effect, now: now, reconcileIfUnchanged: true)
+        syncBreakReminderTimer(now: now)
+        renderStatusItemButton()
+        if settingsWindow?.currentPage == .reminders {
+            updateSettingsWindow()
+        }
+    }
+
+    private func stopBreakReminderTimer() {
+        breakReminderTimer?.invalidate()
+        breakReminderTimer = nil
+        breakReminderDeadline = nil
+    }
+
+    private func syncBreakReminderTimer(now: TimeInterval) {
+        let deadline = breakReminder.nextDeadline(now: now)
+        guard breakReminderDeadline != deadline else { return }
+        stopBreakReminderTimer()
+        guard let deadline else { return }
+        breakReminderDeadline = deadline
+        let interval = max(0.01, deadline - now)
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.breakReminderDeadline == deadline else { return }
+                self.stopBreakReminderTimer()
+                self.syncBreakReminder()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        breakReminderTimer = timer
+    }
+
+    private func handleBreakReminderEffect(_ effect: BreakReminderEffect, now: TimeInterval, reconcileIfUnchanged: Bool) {
+        defer { renderStatusItemButton() }
+        switch effect {
+        case .none:
+            if reconcileIfUnchanged {
+                reconcileBreakPresentationAfterPlacementChange()
+            }
+        case let .beckon(prompt, playSound):
+            syncBreakPromptUI(prompt: prompt, playSoundIfNew: playSound, allowBeckon: true)
+        case .minimizedToQuietBadge, .dismissed:
+            lastHandledBreakBeckon = nil
+            if let restoredPrompt = breakReminder.activePrompt {
+                syncBreakPromptUI(prompt: restoredPrompt, playSoundIfNew: false, allowBeckon: false)
+            } else {
+                hideBreakReminderPanel()
+                let hadOverlay = stateController.breakOverlay != nil
+                stateController.clearBreakOverlay()
+                retreatBreakPeekIfNeeded()
+                if hadOverlay && isPanelVisible {
+                    syncPresentation(resetAnimationIfSame: false)
+                    syncIdleCompanion()
+                }
+            }
+        case let .celebrateConfirm(recordJournal):
+            lastHandledBreakBeckon = nil
+            hideBreakReminderPanel()
+            if recordJournal {
+                preferences.recordJournal { $0.recordBreakTaken() }
+                updateSettingsWindow()
+            }
+            let hasRestoredRealPrompt = breakReminder.activePrompt != nil
+            if (isPanelVisible || isPeekingForBreak) && installedPack != nil && petView?.video != nil {
+                stateController.setBreakOverlay(.celebrate)
+                if stateController.breakOverlay == .celebrate {
+                    if isPeekingForBreak && !hasRestoredRealPrompt {
+                        isPeekingForBreak = false
+                        isPeekingCheerPending = true
+                    }
+                    clearIdleAndOneShotDirectorForBreak()
+                    syncPresentation(resetAnimationIfSame: true)
+                } else {
+                    stateController.clearBreakOverlay()
+                    if !hasRestoredRealPrompt {
+                        retreatBreakPeekIfNeeded()
+                    }
+                }
+            } else {
+                stateController.clearBreakOverlay()
+                if !hasRestoredRealPrompt {
+                    retreatBreakPeekIfNeeded()
+                }
+            }
+            if let restoredPrompt = breakReminder.activePrompt {
+                syncBreakPromptUI(prompt: restoredPrompt, playSoundIfNew: false, allowBeckon: false)
+            }
+        }
+    }
+
+    private func reconcileBreakPresentationAfterPlacementChange() {
+        if let prompt = breakReminder.activePrompt {
+            syncBreakPromptUI(prompt: prompt, playSoundIfNew: false, allowBeckon: false)
+        } else {
+            hideBreakReminderPanel()
+            if !isPeekingCheerPending || stateController.breakOverlay != .celebrate ||
+                isBreakReminderSuspended || manuallyHidden || installedPack == nil || !breakReminder.config.isEnabled {
+                retreatBreakPeekIfNeeded()
+            }
+            if (isBreakReminderSuspended || !breakReminder.config.isEnabled || stateController.breakOverlay != .celebrate),
+               stateController.breakOverlay != nil {
+                stateController.clearBreakOverlay()
+                if isPanelVisible {
+                    syncPresentation(resetAnimationIfSame: false)
+                    syncIdleCompanion()
+                }
+            }
+        }
+        renderStatusItemButton()
+    }
+
+    private func syncBreakPromptUI(prompt: BreakPromptState, playSoundIfNew: Bool, allowBeckon: Bool) {
+        let beckonKey = (id: prompt.id, count: prompt.beckonCount)
+        let isNewBeckon = lastHandledBreakBeckon?.id != beckonKey.id || lastHandledBreakBeckon?.count != beckonKey.count
+        lastHandledBreakBeckon = beckonKey
+
+        if isBreakReminderSuspended {
+            hideBreakReminderPanel()
+            stateController.clearBreakOverlay()
+            retreatBreakPeekIfNeeded()
+            return
+        }
+
+        let shouldSuppressWhenHidden = !isPanelVisible && !prompt.isPreview && breakReminder.config.hiddenBehavior == .menuBarOnly
+        if shouldSuppressWhenHidden {
+            hideBreakReminderPanel()
+            stateController.clearBreakOverlay()
+            retreatBreakPeekIfNeeded()
+            if allowBeckon && isNewBeckon && playSoundIfNew {
+                playBreakSound()
+            }
+            return
+        }
+
+        let screens = orcaTracker.currentScreens()
+        if screens.isEmpty {
+            hideBreakReminderPanel()
+            stateController.clearBreakOverlay()
+            retreatBreakPeekIfNeeded()
+            return
+        }
+
+        let canPeek = !isPanelVisible &&
+            !manuallyHidden &&
+            installedPack != nil &&
+            petView?.video != nil &&
+            breakReminder.config.hiddenBehavior == .peekMiko
+
+        if isPanelVisible {
+            if isPeekingForBreak || isPeekingCheerPending {
+                isPeekingForBreak = false
+                isPeekingCheerPending = false
+                breakPeekFrame = nil
+            }
+            if allowBeckon && isNewBeckon {
+                triggerMikoBeckon(cue: prompt.cue)
+            }
+        } else if canPeek {
+            let wasPeeking = isPeekingForBreak
+            let petSize = CGSize(width: preferences.sizePreset.points, height: preferences.sizePreset.points)
+            let peekOrigin = breakPeekFrame?.origin ?? BreakReminderPlacement.activeCornerOrigin(
+                size: petSize,
+                screens: screens,
+                mouseLocation: orcaTracker.mouseLocation()
+            )
+            let clampedOrigin = WindowPlacement.clampOrigin(peekOrigin, size: petSize, across: screens)
+            let targetFrame = CGRect(origin: clampedOrigin, size: petSize)
+            breakPeekFrame = targetFrame
+            isPeekingForBreak = true
+            isPeekingCheerPending = false
+            if let panel, panel.frame != targetFrame {
+                panel.setFrame(targetFrame, display: true)
+            }
+            if !wasPeeking {
+                panel?.orderFrontRegardless()
+                lastVideoActivity = nil
+                preparedReturn = nil
+            }
+            if allowBeckon && isNewBeckon {
+                triggerMikoBeckon(cue: prompt.cue)
+            } else if !wasPeeking {
+                renderCurrentFrame()
+            }
+        } else {
+            let hadOverlay = stateController.breakOverlay != nil
+            if allowBeckon {
+                stateController.clearBreakOverlay()
+            }
+            retreatBreakPeekIfNeeded()
+            if hadOverlay && isPanelVisible {
+                syncPresentation(resetAnimationIfSame: false)
+            }
+        }
+
+        if allowBeckon && isNewBeckon && playSoundIfNew {
+            playBreakSound()
+        }
+
+        let cardPanel = ensureBreakReminderPanel(for: prompt)
+        let petFrame: CGRect? = isPanelVisible ? panel?.frame : (isPeekingForBreak ? (panel?.frame ?? breakPeekFrame) : nil)
+        let cardOrigin = BreakReminderPlacement.cardOrigin(
+            besidePetFrame: petFrame,
+            cardSize: cardPanel.preferredSize,
+            screens: screens,
+            mouseLocation: orcaTracker.mouseLocation()
+        )
+        cardPanel.present(at: cardOrigin)
+        isBreakCardShown = true
+    }
+
+    private func triggerMikoBeckon(cue: BreakVisualCue) {
+        clearIdleAndOneShotDirectorForBreak()
+        stateController.setBreakOverlay(.beckon(cue))
+        syncPresentation(resetAnimationIfSame: true)
+        petView?.video?.playLandingBounce()
+    }
+
+    private func clearIdleAndOneShotDirectorForBreak() {
+        stopIdleBehaviorTimer()
+        if isPanelVisible {
+            let now = monotonicNow()
+            idleEngine.noteUserOrAgentActivity(now: now, context: currentIdleScheduleContext(now: now))
+        }
+        stateController.cancelIdleActivity()
+        if stateController.directorStep?.duration == nil {
+            director.noteCurrentStepFinished(now: monotonicNow())
+            stateController.clearDirectorStep()
+        }
+    }
+
+    private func ensureBreakReminderPanel(for prompt: BreakPromptState) -> BreakReminderPanel {
+        let strings = currentStrings
+        let snoozeMinutes = breakReminder.config.clampedSnoozeMinutes
+        let appearance = preferences.appAppearance
+        if let existing = breakReminderPanel {
+            existing.update(prompt: prompt, strings: strings, snoozeMinutes: snoozeMinutes, appearance: appearance)
+            return existing
+        }
+        let onConfirm: () -> Void = { [weak self] in self?.confirmBreakReminder() }
+        let onSnooze: () -> Void = { [weak self] in self?.snoozeBreakReminder() }
+        let onSkip: () -> Void = { [weak self] in self?.skipBreakReminder() }
+        let created = breakPanelFactory?(prompt, strings, snoozeMinutes, appearance, onConfirm, onSnooze, onSkip)
+            ?? BreakReminderPanel(
+                prompt: prompt,
+                strings: strings,
+                snoozeMinutes: snoozeMinutes,
+                appearance: appearance,
+                onConfirm: onConfirm,
+                onSnooze: onSnooze,
+                onSkip: onSkip
+            )
+        breakReminderPanel = created
+        return created
+    }
+
+    private func hideBreakReminderPanel() {
+        isBreakCardShown = false
+        breakReminderPanel?.orderOut(nil)
+    }
+
+    private func repositionBreakCardIfShown() {
+        guard isBreakCardShown,
+              let cardPanel = breakReminderPanel,
+              breakReminder.activePrompt != nil
+        else { return }
+        let screens = orcaTracker.currentScreens()
+        guard !screens.isEmpty else { return }
+        let petFrame: CGRect? = isPanelVisible ? panel?.frame : (isPeekingForBreak ? (panel?.frame ?? breakPeekFrame) : nil)
+        let cardOrigin = BreakReminderPlacement.cardOrigin(
+            besidePetFrame: petFrame,
+            cardSize: cardPanel.frame.size,
+            screens: screens,
+            mouseLocation: orcaTracker.mouseLocation()
+        )
+        if cardPanel.frame.origin != cardOrigin {
+            cardPanel.setFrameOrigin(cardOrigin)
+        }
+    }
+
+    private func retreatBreakPeekIfNeeded() {
+        let wasPeeking = isPeekingForBreak || isPeekingCheerPending
+        isPeekingForBreak = false
+        isPeekingCheerPending = false
+        breakPeekFrame = nil
+        if wasPeeking || !isPanelVisible {
+            stateController.clearBreakOverlay()
+        }
+        if !isPanelVisible && (wasPeeking || panel?.isVisible == true || petView?.video?.isPlaybackActive == true || (petView?.video?.slotCount ?? 0) > 0) {
+            lastVideoActivity = nil
+            preparedReturn = nil
+            stopVideoDebounce()
+            petView?.video?.unload()
+            resetPanelActivities()
+            recordedDrinking = false
+            panel?.orderOut(nil)
         }
     }
 
@@ -1754,7 +2326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func syncVideoDebounce() {
         let now = monotonicNow()
-        guard isPanelVisible, !stateController.isDragging, let deadline = videoDirector?.nextDeadline(now: now) else {
+        guard isPanelShown, !stateController.isDragging, let deadline = videoDirector?.nextDeadline(now: now) else {
             stopVideoDebounce()
             return
         }
@@ -1786,6 +2358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func previewVideoSuccessor() -> VideoPlaybackCommand? {
+        if isPeekingCheerPending && stateController.breakOverlay == .celebrate { return nil }
         guard var next = videoDirector else { return nil }
         if next.command?.shouldLoop == true { return next.peekNextLoopCommand(now: monotonicNow()) }
         guard next.isPlayingOneShot else { return next.finished(now: monotonicNow()) }
@@ -1829,6 +2402,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.finishingVideoOneShot = true
                 let advanced = self.finishPresentation(now: self.monotonicNow(), finishingDirectorStep: self.stateController.directorStep != nil)
                 self.finishingVideoOneShot = false
+                if !self.isPanelShown {
+                    self.stopVideoDebounce()
+                    return
+                }
                 self.lastVideoActivity = self.videoActivity(for: self.stateController)
                 self.videoDirector = self.oneShotReturn(after: self.stateController, advanced: advanced)
                 self.preparedReturn = nil

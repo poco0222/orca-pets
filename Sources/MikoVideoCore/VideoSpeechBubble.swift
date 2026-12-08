@@ -20,6 +20,8 @@ public struct VideoSpeechBubble: Sendable {
         case .touchTail: phrases = ["是尾巴！", "轻一点呀", "毛都翘啦"]
         case .idleVignette: phrases = ["歇一小会儿", "偷个闲", "我忙一下呀"]
         case .dragged: phrases = ["起飞啦", "去哪儿呀？", "抓稳啦"]
+        case .remindWater: phrases = ["起来喝口水呀", "润润喉再继续", "这杯水我帮你看着"]
+        case .remindStand: phrases = ["起身走两步吧", "舒展一下肩颈", "起来接杯水吧"]
         }
         seed = seed &* 6364136223846793005 &+ 1442695040888963407
         let choices = phrases.indices.filter { $0 != recent[slot] }

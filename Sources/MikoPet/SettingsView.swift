@@ -5,6 +5,15 @@ import MikoSpeedCore
 import MikoVideoCore
 import MikoVideo
 
+enum BreakReminderUIStatus: Equatable, Sendable {
+    case off
+    case suspended
+    case prompting
+    case quietBadge
+    case deferred
+    case counting(remainingMinutes: Int, isDueSoon: Bool)
+}
+
 struct SettingsSnapshot: Equatable {
     let strings: AppStrings
     let appearance: AppAppearance
@@ -39,6 +48,8 @@ struct SettingsSnapshot: Equatable {
     var speedConfig: SpeedMonitorConfig = SpeedMonitorConfig()
     var speedSnapshot: SpeedSnapshot = .empty
     var speedImportFeedback: SpeedImportFeedback? = nil
+    var breakConfig: BreakReminderConfig = BreakReminderConfig()
+    var breakStatus: BreakReminderUIStatus = .off
 
     var syncTitle: String {
         strings.syncStatusTitle(syncStatus, isPaused: syncPaused)
@@ -59,6 +70,9 @@ enum SettingsCommand {
     case speedEnabled(Bool), speedSource(SpeedSourceKind, Bool), speedHoldSeconds(Double)
     case speedUpsertRemoteHost(SpeedRemoteHostConfig), speedRemoveRemoteHost(String), speedToggleRemoteHost(String, Bool)
     case speedReconnectRemotes, speedImportLegacyConfig
+    case breakEnabled(Bool), breakIntervalMinutes(Int), breakSnoozeMinutes(Int)
+    case breakSoundEnabled(Bool), breakHiddenBehavior(BreakReminderHiddenBehavior)
+    case breakOrcaBreakpoint(Bool), breakEmptyRoomGuard(Bool), breakPreview
 }
 
 @MainActor
@@ -79,12 +93,13 @@ final class SettingsViewModel: ObservableObject {
 }
 
 enum SettingsPage: CaseIterable {
-    case general, orca, tokenSpeed, privacy, animations
+    case general, orca, reminders, tokenSpeed, privacy, animations
 
     var title: SettingsText {
         switch self {
         case .general: .general
         case .orca: .orca
+        case .reminders: .reminders
         case .tokenSpeed: .tokenSpeed
         case .privacy: .privacy
         case .animations: .animations
@@ -95,6 +110,7 @@ enum SettingsPage: CaseIterable {
         switch self {
         case .general: ("gearshape.fill", .gray)
         case .orca: ("arrow.triangle.2.circlepath", .teal)
+        case .reminders: ("cup.and.saucer.fill", .mint)
         case .tokenSpeed: ("speedometer", .blue)
         case .privacy: ("hand.raised.fill", .indigo)
         case .animations: ("sparkles", .orange)
@@ -196,6 +212,7 @@ struct SettingsDetail: View {
                     switch page {
                     case .general: general
                     case .orca: orca
+                    case .reminders: reminders
                     case .tokenSpeed: tokenSpeed
                     case .privacy: privacy
                     case .animations: EmptyView()
@@ -286,6 +303,7 @@ struct SettingsDetail: View {
             LabeledContent(strings[.completionsWitnessed], value: state.journal.completionsWitnessed, format: .number)
             LabeledContent(strings[.comebacksWitnessed], value: state.journal.comebacksWitnessed, format: .number)
             LabeledContent(strings[.drinksShared], value: state.journal.drinksShared, format: .number)
+            LabeledContent(strings[.breaksTaken], value: state.journal.breaksTaken, format: .number)
             Button(strings.clearCompanionJournal) { model.send(.clearJournal) }
         } header: { Text(strings.companionJournal) } footer: { Text(strings[.journalPrivacy]) }
     }
@@ -299,6 +317,71 @@ struct SettingsDetail: View {
                 Text(strings.focusedWorkspaceOnly).tag(AgentScope.focusedWorkspace)
             }
         } header: { Text(strings[.sync]) } footer: { Text(strings[.syncHelp]) }
+    }
+
+    @ViewBuilder private var reminders: some View {
+        let config = state.breakConfig
+        Section {
+            Toggle(strings[.breakEnableToggle], isOn: binding(config.isEnabled, SettingsCommand.breakEnabled))
+            statusRow(strings[.status], breakStatusSummary.text, breakStatusSummary.color)
+            Picker(strings[.breakIntervalPresets], selection: binding(config.clampedIntervalMinutes, SettingsCommand.breakIntervalMinutes)) {
+                ForEach(BreakReminderConfig.presetIntervalMinutes, id: \.self) { minutes in
+                    Text(strings.breakMinutesValue(minutes)).tag(minutes)
+                }
+            }.pickerStyle(.segmented)
+            Stepper(
+                value: binding(config.clampedIntervalMinutes, SettingsCommand.breakIntervalMinutes),
+                in: BreakReminderConfig.minIntervalMinutes...BreakReminderConfig.maxIntervalMinutes,
+                step: 5
+            ) {
+                LabeledContent(strings[.breakIntervalStepper], value: strings.breakMinutesValue(config.clampedIntervalMinutes))
+            }
+            Stepper(
+                value: binding(config.clampedSnoozeMinutes, SettingsCommand.breakSnoozeMinutes),
+                in: BreakReminderConfig.minSnoozeMinutes...BreakReminderConfig.maxSnoozeMinutes,
+                step: 5
+            ) {
+                LabeledContent(strings[.breakSnoozeStepper], value: strings.breakMinutesValue(config.clampedSnoozeMinutes))
+            }
+            Toggle(strings[.breakSoundToggle], isOn: binding(config.soundEnabled, SettingsCommand.breakSoundEnabled))
+        } header: { Text(strings[.breakScheduleHeader]) }
+
+        Section {
+            Picker(strings[.breakHiddenBehavior], selection: binding(config.hiddenBehavior, SettingsCommand.breakHiddenBehavior)) {
+                ForEach(BreakReminderHiddenBehavior.allCases, id: \.self) { behavior in
+                    Text(strings.breakHiddenBehaviorTitle(behavior)).tag(behavior)
+                }
+            }
+            Toggle(strings[.breakOrcaBreakpointToggle], isOn: binding(config.useOrcaBreakpoint, SettingsCommand.breakOrcaBreakpoint))
+            Toggle(strings[.breakEmptyRoomToggle], isOn: binding(config.emptyRoomGuardEnabled, SettingsCommand.breakEmptyRoomGuard))
+        } header: { Text(strings[.breakBehaviorHeader]) } footer: {
+            Text([strings[.breakOrcaBreakpointHelp], strings[.breakEmptyRoomPrivacyHelp]].joined(separator: "\n"))
+        }
+
+        Section {
+            Button(strings[.breakPreviewButton]) {
+                model.send(.breakPreview)
+            }
+        } footer: {
+            Text(strings[.breakPreviewHelp])
+        }
+    }
+
+    private var breakStatusSummary: (text: String, color: Color) {
+        switch state.breakStatus {
+        case .off:
+            return (strings[.breakStatusOff], .secondary)
+        case .suspended:
+            return (strings[.breakStatusSuspended], .orange)
+        case .prompting:
+            return (strings[.breakStatusPrompting], .mint)
+        case .quietBadge:
+            return (strings[.breakStatusQuietBadge], .orange)
+        case .deferred:
+            return (strings[.breakStatusDeferred], .orange)
+        case let .counting(minutes, isDueSoon):
+            return (strings.breakStatusCountdown(minutes: minutes, isDueSoon: isDueSoon), .green)
+        }
     }
 
     @ViewBuilder private var tokenSpeed: some View {

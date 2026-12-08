@@ -7,7 +7,7 @@ struct VideoPreviewTests {
         let root = MikoVideoFixture.repo.appendingPathComponent("Assets/VideoPack")
         let manifest = try VideoPackManifest.load(in: root)
         let entries = VideoPreviewCatalog(slots: manifest.slots).items
-        #expect(entries.count == 16 && Set(entries.map(\.id)).count == 16)
+        #expect(entries.count == 18 && Set(entries.map(\.id)).count == 18)
         var counts = [0, 0, 0], files = Set<String>()
         for item in entries {
             var state = VideoPreviewPlaybackState(item: item, tempo: .lively, rates: manifest.playbackRates)
@@ -42,7 +42,7 @@ struct VideoPreviewTests {
             }
             files.insert(item.path)
         }
-        #expect(counts == [3, 6, 7] && files == Set(manifest.paths) && files.count == 24)
+        #expect(counts == [3, 8, 7] && files == Set(manifest.paths) && files.count == 26)
         let all = try #require(FileManager.default.enumerator(atPath: root.path)?.allObjects as? [String])
         #expect(Set(all.filter { $0 != "clips" }) == files.union(["manifest.json"]))
     }

@@ -7,7 +7,7 @@ public enum VideoPreviewGroup: String, CaseIterable, Sendable {
         switch self {
         case .work: [.working, .waiting, .review, .failed]
         case .interaction: [.clickWave, .pokeBody, .touchTail, .cheer, .petted, .dragged, .sleeping, .pouting]
-        case .daily: [.idle, .idleVignette]
+        case .daily: [.idle, .idleVignette, .remindWater, .remindStand]
         }
     }
 }
@@ -39,6 +39,8 @@ public struct VideoPreviewItem: Identifiable, Equatable, Sendable {
         case .dragged: ("拖动", "Dragged", "dragged.mov")
         case .sleeping: ("睡觉", "Sleeping", "sleep-loop.mov")
         case .pouting: ("赌气", "Pouting", "pouting-loop.mov")
+        case .remindWater: ("提醒喝水", "Water reminder", "remind-water.mov")
+        case .remindStand: ("提醒站起", "Stand reminder", "remind-stand.mov")
         }
         if file == known.2 { return chinese ? known.0 : known.1 }
         let title: String = switch slot {

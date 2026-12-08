@@ -4,6 +4,14 @@ MikoPet 是一个面向 Orca 的原生 macOS（Swift / AppKit）桌面宠物应�
 
 ## 已完成里程碑
 
+### 定时喝水与站起合并提醒（「起来接杯水」）与 Flow 双动作入库
+
+- **纯值类型连续时钟引擎、L0 空房间守卫与 Orca 顺势触发（`Sources/MikoPetCore/{BreakReminderEngine,CompanionJournal,PetStateController,PetStateName,Localization}.swift`、`Sources/MikoPet/{BreakReminderPanel,OrcaWindowTracker,PetPreferences,MikoPetApp,SettingsView}.swift`）**：
+  - 将喝水与站起合为一条低打扰的「起来接杯水」休息提醒（默认每 **60 分钟**，支持 `30 / 45 / 60 / 90` 快捷档与 `15–180` 分钟自由步进、可配稍后 `5–30` 分钟、默认开启轻柔系统提示音，关闭总开关后零定时器、零采集、零 UI）；采用休眠期间持续计时的 `mach_continuous_time()` 与锁屏/休眠/息屏监听（离开 `≥ 5` 分钟自动算作已休息并重置计时，短时离开暂停平移不丢进度），并仅在触发瞬间按需单次读取无需权限的 IOKit `HIDIdleTime` 避免对着空座位提醒。
+  - 独立于 `PetDirector` 运行：临期窗口内趁 Orca 刚切入 `working`（把任务交给 Agent）时顺势弹出，绝不打断 `waiting` / `failed` 告警或拖拽；到点先轻弹跳并播放 1 次面向镜头的单次招手/递水动作 + 贴身无焦点毛玻璃交互卡片（`BreakReminderPanel`，点「喝了 / 起来了」「稍后」「跳过」不抢键盘焦点，45 秒静默补招手一次，120 秒自动收起为菜单栏青点标记）；确认后播 `cheer.mov` 并记入匿名陪伴手账 `breaksTaken`；`Dock to Orca` 自动隐藏期间默认支持 Miko 临时探头现身并在回应后干净退回，设置页新增「休息提醒」侧栏标签与「立即试演提醒」按钮。
+- **Google Flow 双动作成片与 26 条内置视频包（`Assets/VideoPack/clips/{remind-water,remind-stand}.mov`、`Assets/VideoPack/manifest.json`、`Sources/MikoVideoCore/{VideoPackManifest,VideoDirectorEngine,VideoSpeechBubble,VideoPreviewEngine}.swift`、`Sources/MikoVideo/VideoPackLibrary.swift`、`docs/miko-video-prompts.md`）**：
+  - 通过 Google Flow（Omni 1.2 Flash · 720p · 6 秒 · 无声 · 锁死洋红幕参考图首尾帧）产出「奶白爪印陶杯递水」（`remind-water.mov`）与「单手斜向上侧腰拉伸」（`remind-stand.mov`）并经 `--ingest-video --strict-quality` 入库，内置视频包扩充至 **26 条** 512×512 HEVC-with-Alpha `.mov`，同时保持旧 24 条视频包平滑回退兼容；全量 245 项零警告单测、Release 严格验签与 Claude 独立只读复核全通过，详录见 [docs/changes/break-reminders.md](docs/changes/break-reminders.md)。
+
 ### 可选菜单栏 Token 速度监控（迁移整合 TokSpeed）
 
 - **纯值类型白名单测速核心（`Sources/MikoSpeedCore/`）与只读事件驱动采集层（`Sources/MikoPet/Speed/`）**：
